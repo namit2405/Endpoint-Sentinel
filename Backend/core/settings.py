@@ -158,7 +158,7 @@ WOL_BROADCAST_IP = config('WOL_BROADCAST_IP', default='255.255.255.255')
 WOL_PORT = config('WOL_PORT', default=9, cast=int)
 
 # Current agent version — bump this when new scripts are deployed
-AGENT_CURRENT_VERSION = config('AGENT_CURRENT_VERSION', default='1.4')
+AGENT_CURRENT_VERSION = config('AGENT_CURRENT_VERSION', default='2.0')
 
 # Command polling
 COMMAND_POLL_INTERVAL = config('COMMAND_POLL_INTERVAL', default=60, cast=int)

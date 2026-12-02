@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Direct Supabase agent for macOS endpoint heartbeat, health, licensing and commands."""
+"""Direct PostgreSQL agent for macOS endpoint heartbeat, health, licensing and commands."""
 import argparse
 import json
 import os
@@ -14,14 +14,38 @@ except ImportError:
     raise SystemExit(1)
 
 
+def _cfg():
+    """Resolve database connection settings from the environment.
+
+    Only the password falls back to the legacy SUPABASE_PASSWORD key so
+    already-deployed agents whose config has not been rewritten yet
+    keep working against the new PostgreSQL server.
+    """
+    return {
+        'host': os.environ.get('DB_HOST', '47.21.197.149'),
+        'port': int(os.environ.get('DB_PORT', '5432')),
+        'database': os.environ.get('DB_NAME', 'endpoint_sentinel'),
+        'user': os.environ.get('DB_USER', 'endpoint_agent'),
+        'password': os.environ.get('DB_PASSWORD') or os.environ.get('SUPABASE_PASSWORD', ''),
+        'sslrootcert': os.environ.get('DB_SSLROOTCERT', ''),
+    }
+
+
 def connect():
+    params = _cfg()
+    conn_kwargs = {
+        'host': params['host'], 'port': params['port'],
+        'database': params['database'], 'user': params['user'],
+        'password': params['password'], 'connect_timeout': 10,
+    }
+    if params['sslrootcert']:
+        conn_kwargs['sslmode'] = 'verify-full'
+        conn_kwargs['sslrootcert'] = params['sslrootcert']
+    else:
+        conn_kwargs['sslmode'] = 'prefer'
     for attempt in range(3):
         try:
-            return psycopg2.connect(
-                host=os.environ["SUPABASE_HOST"], port=os.environ.get("SUPABASE_PORT", "6543"),
-                database=os.environ.get("SUPABASE_DB", "postgres"), user=os.environ["SUPABASE_USER"],
-                password=os.environ["SUPABASE_PASSWORD"], connect_timeout=10,
-            )
+            return psycopg2.connect(**conn_kwargs)
         except psycopg2.OperationalError:
             if attempt == 2:
                 raise

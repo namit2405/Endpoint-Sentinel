@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
-Supabase Agent Helper - Direct PostgreSQL Connection
+PostgreSQL Agent Helper - Direct PostgreSQL Connection
 
 Allows endpoints to send heartbeat and health monitoring data
-directly to Supabase PostgreSQL without going through Django API.
+directly to the Endpoint Sentinel PostgreSQL server without going
+through the Django API.
 
 Usage:
     python3 supabase_agent.py insert_heartbeat --hostname SYSTEM-53 --mac "AA:BB:CC:DD:EE:FF" --ip 192.168.8.40
@@ -27,14 +28,17 @@ except ImportError:
 
 
 class SupabaseAgent:
-    """Direct PostgreSQL connection to Supabase for endpoint data."""
+    """Direct PostgreSQL connection for endpoint data."""
 
-    # Supabase connection details read from environment or /etc/default/endpoint-heartbeat
-    DB_HOST = os.environ.get("SUPABASE_HOST", "aws-0-ap-southeast-1.pooler.supabase.com")
-    DB_PORT = int(os.environ.get("SUPABASE_PORT", "6543"))
-    DB_NAME = os.environ.get("SUPABASE_DB", "postgres")
-    DB_USER = os.environ.get("SUPABASE_USER", "postgres.rzydluzduppsbjvczgfc")
-    DB_PASSWORD = os.environ.get("SUPABASE_PASSWORD", "")
+    # Database connection details read from environment or /etc/default/endpoint-heartbeat.
+    # Only the password falls back to the legacy SUPABASE_PASSWORD key so
+    # already-deployed agents whose config has not been rewritten yet keep working.
+    DB_HOST = os.environ.get('DB_HOST', '47.21.197.149')
+    DB_PORT = os.environ.get('DB_PORT', '5432')
+    DB_NAME = os.environ.get('DB_NAME', 'endpoint_sentinel')
+    DB_USER = os.environ.get('DB_USER', 'endpoint_agent')
+    DB_PASSWORD = os.environ.get('DB_PASSWORD') or os.environ.get('SUPABASE_PASSWORD', '')
+    DB_SSLROOTCERT = os.environ.get('DB_SSLROOTCERT', '')
     
     # Retry configuration
     MAX_RETRIES = 3
@@ -72,27 +76,34 @@ class SupabaseAgent:
         self._connect()
 
     def _connect(self):
-        """Establish connection to Supabase PostgreSQL with retry logic."""
+        """Establish connection to PostgreSQL with retry logic."""
         last_error = None
-        
+
+        conn_params = {
+            'host': self.DB_HOST,
+            'port': int(self.DB_PORT),
+            'database': self.DB_NAME,
+            'user': self.DB_USER,
+            'password': self.DB_PASSWORD,
+            'connect_timeout': 10,
+        }
+        if self.DB_SSLROOTCERT:
+            conn_params['sslmode'] = 'verify-full'
+            conn_params['sslrootcert'] = self.DB_SSLROOTCERT
+        else:
+            conn_params['sslmode'] = 'prefer'
+
         for attempt in range(1, self.MAX_RETRIES + 1):
             try:
                 if self.verbose:
-                    print(f"[Attempt {attempt}/{self.MAX_RETRIES}] Connecting to Supabase: {self.DB_HOST}:{self.DB_PORT}", file=sys.stderr)
+                    print(f"[Attempt {attempt}/{self.MAX_RETRIES}] Connecting to PostgreSQL: {self.DB_HOST}:{self.DB_PORT}", file=sys.stderr)
 
-                self.conn = psycopg2.connect(
-                    host=self.DB_HOST,
-                    port=self.DB_PORT,
-                    database=self.DB_NAME,
-                    user=self.DB_USER,
-                    password=self.DB_PASSWORD,
-                    connect_timeout=10,
-                )
+                self.conn = psycopg2.connect(**conn_params)
                 self.cursor = self.conn.cursor()
 
                 if self.verbose:
-                    print("✓ Connected to Supabase", file=sys.stderr)
-                
+                    print("✓ Connected to PostgreSQL", file=sys.stderr)
+
                 return  # Success
 
             except psycopg2.OperationalError as e:
@@ -107,10 +118,10 @@ class SupabaseAgent:
                 else:
                     print(f"ERROR: Failed to connect after {self.MAX_RETRIES} attempts: {e}", file=sys.stderr)
                     sys.exit(1)
-            
+
             except psycopg2.Error as e:
                 # Authentication or other persistent errors - fail immediately
-                print(f"ERROR: Failed to connect to Supabase: {e}", file=sys.stderr)
+                print(f"ERROR: Failed to connect to PostgreSQL: {e}", file=sys.stderr)
                 sys.exit(1)
 
     def close(self):
@@ -413,7 +424,7 @@ class SupabaseAgent:
 def main():
     """CLI entry point."""
     parser = argparse.ArgumentParser(
-        description="Supabase Agent - Send endpoint data directly to Supabase PostgreSQL"
+        description="Endpoint Agent - Send endpoint data directly to PostgreSQL"
     )
     parser.add_argument("-v", "--verbose", action="store_true", help="Verbose output")
 

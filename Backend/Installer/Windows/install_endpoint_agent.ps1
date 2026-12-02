@@ -33,6 +33,11 @@
 =============================================================================
 #>
 
+param(
+    [Parameter(HelpMessage = "Database password (falls back to DB_PASSWORD env var or an interactive prompt)")]
+    [string]$DBPassword = ""
+)
+
 $ErrorActionPreference = "Stop"
 
 # =============================================================================
@@ -103,11 +108,30 @@ $CompanyName = ""
 $DevicesUsed = ""
 $DeviceLimit = ""
 
-$SupabaseHost = "aws-0-ap-southeast-1.pooler.supabase.com"
-$SupabasePort = "6543"
-$SupabaseDb = "postgres"
-$SupabaseUser = "postgres.rzydluzduppsbjvczgfc"
-$SupabasePassword = "Nm@2405#kis"
+# Self-hosted PostgreSQL server (Endpoint Sentinel database)
+$DbHost = "47.21.197.149"
+$DbPort = "5432"
+$DbName = "endpoint_sentinel"
+$DbUser = "endpoint_agent"
+$DbSslRootCert = if ($env:DB_SSLROOTCERT) { $env:DB_SSLROOTCERT } else { "" }
+
+# Database password resolution: -DBPassword argument, DB_PASSWORD environment
+# variable, or an interactive prompt. Never hardcoded in this installer.
+if (-not $DBPassword) { $DBPassword = $env:DB_PASSWORD }
+if (-not $DBPassword) {
+    if (-not [Environment]::UserInteractive) {
+        Write-Host "ERROR: DB password required (-DBPassword argument, DB_PASSWORD env var, or interactive prompt)."
+        exit 1
+    }
+    $SecurePassword = Read-Host "Enter database password for user '$DbUser'" -AsSecureString
+    $BSTR = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($SecurePassword)
+    $DBPassword = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($BSTR)
+    [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($BSTR)
+}
+if (-not $DBPassword) {
+    Write-Host "ERROR: DB password required (-DBPassword argument, DB_PASSWORD env var, or interactive prompt)."
+    exit 1
+}
 $B2ApplicationKeyId = "005b92fde5a0e0c0000000001"
 $B2ApplicationKey = "K0057HU2vqAx/t2RQwJIFevGes8JYjg"
 $B2Bucket = "Endpoint-Dashboard"
@@ -129,8 +153,8 @@ function Prompt-For-LicenseKey {
             continue
         }
         
-        # Validate directly against Supabase, matching the Linux installer.
-        Write-Host "Validating license key in Supabase..."
+        # Validate directly against PostgreSQL, matching the Linux installer.
+        Write-Host "Validating license key in PostgreSQL..."
         
         try {
             & $PythonPath $SourceSupabaseHelper validate_license --license-key $LicenseKey
@@ -391,15 +415,18 @@ function Install-Agent {
     }
 
     # The helper reads connection details from process environment variables.
-    # Load the embedded values before direct license validation.
-    [System.Environment]::SetEnvironmentVariable("SUPABASE_HOST", $SupabaseHost, "Process")
-    [System.Environment]::SetEnvironmentVariable("SUPABASE_PORT", $SupabasePort, "Process")
-    [System.Environment]::SetEnvironmentVariable("SUPABASE_DB", $SupabaseDb, "Process")
-    [System.Environment]::SetEnvironmentVariable("SUPABASE_USER", $SupabaseUser, "Process")
-    [System.Environment]::SetEnvironmentVariable("SUPABASE_PASSWORD", $SupabasePassword, "Process")
+    # Load the resolved values before direct license validation.
+    [System.Environment]::SetEnvironmentVariable("DB_HOST", $DbHost, "Process")
+    [System.Environment]::SetEnvironmentVariable("DB_PORT", $DbPort, "Process")
+    [System.Environment]::SetEnvironmentVariable("DB_NAME", $DbName, "Process")
+    [System.Environment]::SetEnvironmentVariable("DB_USER", $DbUser, "Process")
+    [System.Environment]::SetEnvironmentVariable("DB_PASSWORD", $DBPassword, "Process")
+    if ($DbSslRootCert) {
+        [System.Environment]::SetEnvironmentVariable("DB_SSLROOTCERT", $DbSslRootCert, "Process")
+    }
 
     # Prompt and validate the license only after psycopg2 and the direct
-    # Supabase helper are available, matching the Linux installation order.
+    # PostgreSQL helper are available, matching the Linux installation order.
     Prompt-For-LicenseKey
 
     # =========================================================================
@@ -431,7 +458,7 @@ function Install-Agent {
 
     @"
 # Endpoint agent configuration
-# Agents POST to Django REST API (HTTP) — no direct Supabase connection needed
+# Agents POST to Django REST API (HTTP) — no direct PostgreSQL connection needed
 
 REPORT_DIR=$ReportDir
 HEALTH_INTERVAL=$HealthInterval
@@ -446,16 +473,17 @@ DEVICES_USED=$DevicesUsed
 DEVICE_LIMIT=$DeviceLimit
 BACKEND_URL=$BackendUrl
 
-# Django REST API endpoint (replaces direct Supabase psycopg2 connection)
+# Django REST API endpoint (replaces direct PostgreSQL psycopg2 connection)
 LOCAL_BASE_URL=https://endpoint-dashboard.pntr.dev
 HEARTBEAT_API_KEY=a3f9c2e1b8d7
 
-# Supabase PostgreSQL connection (kept for license activation only)
-SUPABASE_HOST=$SupabaseHost
-SUPABASE_PORT=$SupabasePort
-SUPABASE_DB=$SupabaseDb
-SUPABASE_USER=$SupabaseUser
-SUPABASE_PASSWORD=$SupabasePassword
+# PostgreSQL connection (self-hosted server; used for license activation)
+DB_HOST=$DbHost
+DB_PORT=$DbPort
+DB_NAME=$DbName
+DB_USER=$DbUser
+DB_PASSWORD=$DBPassword
+$(if ($DbSslRootCert) { "DB_SSLROOTCERT=$DbSslRootCert" })
 
 # B2 credentials for audit report uploads
 B2_APPLICATION_KEY_ID=$B2ApplicationKeyId
