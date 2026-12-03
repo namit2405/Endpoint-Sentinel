@@ -14,9 +14,8 @@ services:
     volumes:
       - endpoint_reports:/app/Backend/Reports
       - endpoint_static:/app/Backend/staticfiles
-    depends_on:
-      endpoint-postgres:
-        condition: service_healthy
+    networks:
+      - endpoint-network
     healthcheck:
       test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 5174), 3).close()"]
       interval: 30s
@@ -24,33 +23,15 @@ services:
       start_period: 60s
       retries: 3
 
-  # ── PostgreSQL 17 ───────────────────────────────────────────────────────────
-  # This container is NOT managed by the deployment workflow.
-  # It is started once during initial server setup and left running.
-  # Credentials and data directory are set by the server administrator.
-  endpoint-postgres:
-    image: postgres:17
-    container_name: endpoint-postgres
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: ${DB_NAME:-endpoint_sentinel}
-      POSTGRES_USER: ${DB_USER:-endpoint_agent}
-      POSTGRES_PASSWORD: ${DB_PASSWORD}
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    # PostgreSQL is intentionally NOT exposed on a public port.
-    # The application container connects via the internal Docker network.
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-endpoint_agent} -d ${DB_NAME:-endpoint_sentinel}"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 30s
+# The PostgreSQL container (endpoint-postgres) runs on this network and is
+# managed separately. This compose file only manages the application container.
+networks:
+  endpoint-network:
+    external: true
+    name: deployment_endpoint-network
 
 volumes:
   endpoint_reports:
     # Audit reports — persisted across deployments
   endpoint_static:
     # Django static files — repopulated on each deployment via collectstatic
-  postgres_data:
-    # PostgreSQL data directory — NEVER removed during deployment
