@@ -185,20 +185,16 @@ jobs:
               | docker login ghcr.io -u '${{ secrets.GHCR_USERNAME }}' --password-stdin
 
             # ── Pull latest application image ────────────────────────────────
-            docker pull "$IMAGE"
+            cd "$DEPLOY_DIR"
+            docker compose pull endpoint-sentinel
 
             # ── Record current image for rollback ───────────────────────────
             PREVIOUS_IMAGE=$(docker inspect --format='{{.Image}}' "$APP_CONTAINER" 2>/dev/null || echo "")
 
-            # ── Stop and remove ONLY the application container ───────────────
-            # PostgreSQL container ($DB_CONTAINER) is intentionally excluded.
-            # Do NOT use 'docker compose down' — it removes ALL containers
-            # including PostgreSQL which is managed separately.
-            docker stop "$APP_CONTAINER"   || true
-            docker rm   "$APP_CONTAINER"   || true
-
-            # ── Start application container with new image ───────────────────
-            docker compose -f "$COMPOSE_FILE" up -d --no-deps "$APP_CONTAINER"
+            # ── Deploy ONLY the application container ────────────────────────
+            # Uses --no-deps to never touch PostgreSQL or any other container.
+            # Never uses 'docker compose down', 'down -v', or 'volume prune'.
+            docker compose up -d --no-deps "$APP_CONTAINER"
 
             # ── Post-deployment health check (60s window) ────────────────────
             echo "Waiting for application to become healthy..."
