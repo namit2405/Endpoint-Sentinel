@@ -62,7 +62,7 @@ function FullScreenLoader() {
         className="size-6 animate-spin text-primary"
         aria-hidden="true"
       />
-      <span className="sr-only">Loading VP-infra</span>
+      <span className="sr-only">Loading VP-INFRA</span>
     </div>
   );
 }
@@ -92,7 +92,7 @@ function RootGate() {
   }
 
   const meta = TITLES[pathname] ?? {
-    title: "VP-infra",
+    title: "VP-INFRA",
     subtitle: "Endpoint Security Dashboard",
   };
   return <Layout title={meta.title} subtitle={meta.subtitle} />;

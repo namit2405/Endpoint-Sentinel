@@ -137,8 +137,8 @@ export default function SignInPage() {
             className="h-auto w-24 rounded shadow-elevated"
           />
           <div className="flex flex-col leading-tight">
-            <span className="font-display text-xl font-bold tracking-tight">
-              VP-infra
+            <span className="font-display text-3xl font-bold tracking-tight uppercase">
+              VP-INFRA
             </span>
             <span className="text-[11px] font-medium uppercase tracking-widest text-sidebar-foreground/60">
               Endpoint Security
@@ -182,14 +182,14 @@ export default function SignInPage() {
               alt="PyleUSA"
               className="h-auto w-16 rounded"
             />
-            <span className="font-display text-lg font-bold tracking-tight text-foreground">
-              VP-infra
+            <span className="font-display text-2xl font-bold tracking-tight uppercase text-foreground">
+              VP-INFRA
             </span>
           </div>
 
           <div className="rounded-2xl border border-border bg-card p-8 shadow-auth md:p-10">
             <h2 className="font-display text-2xl font-bold tracking-tight text-foreground">
-              Sign in to VP-infra
+              Sign in to VP-INFRA
             </h2>
             <p className="mt-2 text-sm text-muted-foreground">
               Choose your account type and enter your credentials.
