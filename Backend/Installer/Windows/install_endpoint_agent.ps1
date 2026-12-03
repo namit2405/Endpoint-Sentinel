@@ -1,4 +1,4 @@
-<#
+﻿<#
 =============================================================================
  Endpoint Dashboard - Windows Endpoint Agent Installer
 
@@ -6,7 +6,7 @@
 
    1. Heartbeat Agent
       - Every 1 minute (via Scheduled Task)
-      - POSTs to Django REST API (HTTP) — no direct Supabase connection
+      - POSTs to Django REST API (HTTP) - no direct Supabase connection
 
    2. Real-Time Health Monitoring
       - Every 2 minutes (via Scheduled Task)
@@ -458,7 +458,7 @@ function Install-Agent {
 
     @"
 # Endpoint agent configuration
-# Agents POST to Django REST API (HTTP) — no direct PostgreSQL connection needed
+# Agents POST to Django REST API (HTTP) - no direct PostgreSQL connection needed
 
 REPORT_DIR=$ReportDir
 HEALTH_INTERVAL=$HealthInterval
@@ -851,7 +851,7 @@ function Collect-And-Send-Health {
         [math]::Floor(((Get-Date) - $os.LastBootUpTime).TotalSeconds)
     } else { 0 }
 
-    # Collect all running processes — UI handles the app/service split
+    # Collect all running processes - UI handles the app/service split
     $processCount = 0
     $topProcesses = @()
     try {
@@ -875,11 +875,11 @@ function Collect-And-Send-Health {
         }
     } catch {}
 
-    # FIREWALL — check Windows Security Center (covers FortiClient, Sophos, etc.)
+    # FIREWALL - check Windows Security Center (covers FortiClient, Sophos, etc.)
     # then fall back to Windows Defender Firewall profiles.
     $firewallActive = $false
     $fwProducts = @()
-    # Try WSC FirewallProduct (desktop Windows only — not available on Server)
+    # Try WSC FirewallProduct (desktop Windows only - not available on Server)
     $wscFWAvailable = $false
     try {
         $wscFWs = Get-CimInstance -Namespace "root\SecurityCenter2" -ClassName "FirewallProduct" -ErrorAction Stop
@@ -893,7 +893,7 @@ function Collect-And-Send-Health {
     } catch { }
 
     if (-not $wscFWAvailable -or $fwProducts.Count -eq 0) {
-        # WSC not available (Server OS) or returned nothing — scan known endpoint security services
+        # WSC not available (Server OS) or returned nothing - scan known endpoint security services
         $knownFW = @(
             @{pattern="SophosFirewall|swi_service"; name="Sophos Firewall"},
             @{pattern="CsFalconService"; name="CrowdStrike (network control)"},
@@ -923,7 +923,7 @@ function Collect-And-Send-Health {
 
     $firewallActive = ($fwProducts | Where-Object { $_.enabled }) -ne $null
 
-    # ANTIVIRUS — check Windows Security Center first, then known AV/EDR service scan
+    # ANTIVIRUS - check Windows Security Center first, then known AV/EDR service scan
     $avProducts = @()
     $wscAVAvailable = $false
     try {
@@ -938,7 +938,7 @@ function Collect-And-Send-Health {
     } catch { }
 
     if (-not $wscAVAvailable -or $avProducts.Count -eq 0) {
-        # WSC not available (Server OS) or returned nothing — scan known AV/EDR services
+        # WSC not available (Server OS) or returned nothing - scan known AV/EDR services
         $knownAV = @(
             @{pattern="PandaAetherAgent|PandaAgent"; name="Panda/WatchGuard Endpoint Security"},
             @{pattern="SophosMCS|SAVService"; name="Sophos"},
@@ -1002,7 +1002,7 @@ function Collect-And-Send-Health {
         return "[" + ($items -join ",") + "]"
     }
 
-    # DISK DETAILS — per-drive breakdown
+    # DISK DETAILS - per-drive breakdown
     $diskDetails = @()
     try {
         $fixedDrives = Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3"
@@ -1059,7 +1059,7 @@ function Collect-And-Send-Health {
     $DiskDetailsJson = if ($diskDetails.Count -eq 0) { '[]' } elseif ($diskDetails.Count -eq 1) { '[' + ($diskDetails[0] | ConvertTo-Json -Compress -Depth 3) + ']' } else { $diskDetails | ConvertTo-Json -Compress -Depth 3 }
     $ProcessDetailsJson = if ($topProcesses.Count -eq 0) { '[]' } elseif ($topProcesses.Count -eq 1) { '[' + ($topProcesses[0] | ConvertTo-Json -Compress -Depth 3) + ']' } else { $topProcesses | ConvertTo-Json -Compress -Depth 3 }
 
-    # Write installed apps to temp file — app names contain special chars that break inline JSON interpolation
+    # Write installed apps to temp file - app names contain special chars that break inline JSON interpolation
     $AppsTempFile = [System.IO.Path]::GetTempFileName() + ".json"
     try {
         if ($installedApps.Count -eq 0) { '[]' | Set-Content $AppsTempFile -Encoding UTF8 -NoNewline }
@@ -1124,14 +1124,14 @@ Log-Msg "* Health monitoring run finished"
     # Use domain account if domain-joined, otherwise local machine account.
     # S4U logon: runs without stored password, with network access, even when no user is logged in.
     if ($env:USERDOMAIN -ne $env:COMPUTERNAME) {
-        # Domain-joined machine — use domain\user
+        # Domain-joined machine - use domain\user
         $TaskUser = "$env:USERDOMAIN\$env:USERNAME"
     } else {
-        # Standalone/workgroup machine — use computername\user
+        # Standalone/workgroup machine - use computername\user
         $TaskUser = "$env:COMPUTERNAME\$env:USERNAME"
     }
     $Principal = New-ScheduledTaskPrincipal -UserId $TaskUser -LogonType S4U -RunLevel Highest
-    Write-Host "  Tasks will run as $TaskUser (S4U — no login required, network enabled)"
+    Write-Host "  Tasks will run as $TaskUser (S4U - no login required, network enabled)"
     # Task Scheduler rejects TimeSpan::MaxValue (P99999999...). Ten years is
     # within the scheduler's supported range and keeps these recurring tasks
     # effectively permanent until the installer is run again.
