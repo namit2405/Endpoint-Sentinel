@@ -51,7 +51,7 @@ class SupabaseAgent:
     DB_HOST = os.environ.get('DB_HOST', '47.21.197.149')
     DB_PORT = int(os.environ.get('DB_PORT', '5432'))
     DB_NAME = os.environ.get('DB_NAME', 'endpoint_sentinel')
-    DB_USER = os.environ.get('DB_USER', 'endpoint_agent')
+    DB_USER = os.environ.get('DB_USER', 'endpoint_app')
     DB_PASSWORD = os.environ.get('DB_PASSWORD') or os.environ.get('SUPABASE_PASSWORD', '')
     DB_SSLROOTCERT = os.environ.get('DB_SSLROOTCERT', '')
 
