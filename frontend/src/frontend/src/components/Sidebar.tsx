@@ -43,8 +43,8 @@ export function Sidebar() {
           className="h-auto w-20 shrink-0 rounded"
         />
         <div className="flex flex-col leading-tight group-data-[collapsible=icon]:hidden">
-          <span className="font-display text-base font-bold tracking-tight text-sidebar-foreground">
-            VP-infra
+          <span className="font-display text-xl font-bold tracking-tight uppercase text-sidebar-foreground">
+            VP-INFRA
           </span>
         </div>
       </div>
