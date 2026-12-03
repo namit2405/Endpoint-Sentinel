@@ -474,7 +474,7 @@ DEVICE_LIMIT=$DeviceLimit
 BACKEND_URL=$BackendUrl
 
 # Django REST API endpoint (replaces direct PostgreSQL psycopg2 connection)
-LOCAL_BASE_URL=https://endpoint-dashboard.pntr.dev
+LOCAL_BASE_URL=https://47.21.197.149
 HEARTBEAT_API_KEY=a3f9c2e1b8d7
 
 # PostgreSQL connection (self-hosted server; used for license activation)
@@ -668,7 +668,7 @@ $HeartbeatJson = (@{
 } | ConvertTo-Json -Compress)
 
 $ApiBase = $env:LOCAL_BASE_URL
-if (-not $ApiBase) { $ApiBase = "https://endpoint-dashboard.pntr.dev" }
+if (-not $ApiBase) { $ApiBase = "https://47.21.197.149" }
 $ApiKey = $env:HEARTBEAT_API_KEY
 if (-not $ApiKey) { $ApiKey = "a3f9c2e1b8d7" }
 
@@ -1069,7 +1069,7 @@ function Collect-And-Send-Health {
 
     $HealthPayload = "{`"hostname`":`"$hostnameValue`",`"mac_address`":`"$macValue`",`"os_type`":`"windows`",`"ip_address`":`"$ipValue`",`"cpu_percent`":$cpuPercent,`"memory_percent`":$memPercent,`"disk_percent`":$diskPercent,`"uptime_seconds`":$uptimeSeconds,`"firewall_active`":$(if($firewallActive){'true'}else{'false'}),`"firewall_products`":$FwProductsJson,`"antivirus_products`":$AvProductsJson,`"disk_details`":$DiskDetailsJson,`"process_count`":$processCount,`"running_apps`":$ProcessDetailsJson}"
 
-    $ApiBase2 = $env:LOCAL_BASE_URL; if (-not $ApiBase2) { $ApiBase2 = "https://endpoint-dashboard.pntr.dev" }
+    $ApiBase2 = $env:LOCAL_BASE_URL; if (-not $ApiBase2) { $ApiBase2 = "https://47.21.197.149" }
     $ApiKey2 = $env:HEARTBEAT_API_KEY; if (-not $ApiKey2) { $ApiKey2 = "a3f9c2e1b8d7" }
 
     Log-Msg "Sending health to API (CPU: ${cpuPercent}%, MEM: ${memPercent}%, DISK: ${diskPercent}%, UPTIME: ${uptimeSeconds}s, FW: ${firewallActive}, PROCS: ${processCount}, APPS: $($installedApps.Count))"

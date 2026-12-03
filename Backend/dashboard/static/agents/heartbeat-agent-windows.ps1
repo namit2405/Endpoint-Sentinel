@@ -105,7 +105,7 @@ $HeartbeatJson = (@{
 } | ConvertTo-Json -Compress)
 
 $ApiBase = $env:LOCAL_BASE_URL
-if (-not $ApiBase) { $ApiBase = "https://endpoint-dashboard.pntr.dev" }
+if (-not $ApiBase) { $ApiBase = "https://47.21.197.149" }
 $ApiKey = $env:HEARTBEAT_API_KEY
 if (-not $ApiKey) { $ApiKey = "a3f9c2e1b8d7" }
 

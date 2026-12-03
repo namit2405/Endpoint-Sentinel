@@ -7,7 +7,7 @@
 #
 #   1. Heartbeat Agent
 #      - Every 1 minute
-#      - Sends to LOCAL dashboard only (192.168.8.10:8000)
+#      - Sends to LOCAL dashboard only (47.21.197.149)
 #      - Includes command polling
 #
 #   2. Real-Time Health Monitoring
@@ -63,17 +63,25 @@ HEALTH_INTERVAL=120
 AUDIT_HOUR="08:00"
 
 # =============================================================================
-# EMBEDDED DEPLOYMENT CREDENTIALS
+# DATABASE / STORAGE CREDENTIALS
 #
-# Fill these values before distributing the installer. They are written to
-# /etc/default/endpoint-heartbeat and protected with root:root and mode 600.
+# Database values target the self-hosted PostgreSQL server. The DB password
+# is supplied via --db-password <password>, the DB_PASSWORD environment
+# variable, or an interactive prompt — never hardcoded here. B2 values are
+# written to /etc/default/endpoint-heartbeat protected root:root mode 600.
 # =============================================================================
 
-SUPABASE_HOST="aws-0-ap-southeast-1.pooler.supabase.com"
-SUPABASE_PORT="6543"
-SUPABASE_DB="postgres"
-SUPABASE_USER="postgres.rzydluzduppsbjvczgfc"
-SUPABASE_PASSWORD="Nm@2405#kis"
+DB_HOST="47.21.197.149"
+DB_PORT="5432"
+DB_NAME="endpoint_sentinel"
+DB_USER="endpoint_agent"
+DB_SSLROOTCERT="${DB_SSLROOTCERT:-}"
+
+if [ "${1:-}" = "--db-password" ] && [ -n "${2:-}" ]; then
+    DB_PASSWORD="$2"
+fi
+DB_PASSWORD="${DB_PASSWORD:-}"
+
 B2_APPLICATION_KEY_ID=005b92fde5a0e0c0000000001
 B2_APPLICATION_KEY=K0057HU2vqAx/t2RQwJIFevGes8JYjg
 B2_BUCKET="Endpoint-Dashboard"
@@ -358,13 +366,14 @@ prompt_for_license_key() {
             continue
         fi
 
-        echo "Validating license key in Supabase..."
+        echo "Validating license key in PostgreSQL..."
 
-        if SUPABASE_HOST="$SUPABASE_HOST" \
-            SUPABASE_PORT="$SUPABASE_PORT" \
-            SUPABASE_DB="$SUPABASE_DB" \
-            SUPABASE_USER="$SUPABASE_USER" \
-            SUPABASE_PASSWORD="$SUPABASE_PASSWORD" \
+        if DB_HOST="$DB_HOST" \
+            DB_PORT="$DB_PORT" \
+            DB_NAME="$DB_NAME" \
+            DB_USER="$DB_USER" \
+            DB_PASSWORD="$DB_PASSWORD" \
+            DB_SSLROOTCERT="$DB_SSLROOTCERT" \
             "$PYTHON_BIN" "$SOURCE_SUPABASE_HELPER" validate_license \
             --license-key "$LICENSE_KEY"; then
             echo "✓ License key validated successfully"
@@ -392,18 +401,21 @@ validate_embedded_credentials() {
     echo "=================================================="
     echo
 
-    case "$SUPABASE_USER:$SUPABASE_PASSWORD:$B2_APPLICATION_KEY_ID:$B2_APPLICATION_KEY" in
-        *REPLACE_WITH_*)
-            die "Replace the embedded credential placeholders near the top of this script before running it."
-            ;;
-    esac
+    # DB password resolution: --db-password argument, DB_PASSWORD environment
+    # variable, or an interactive prompt (only when a TTY is available).
+    DB_PASSWORD="${DB_PASSWORD:-}"
+    if [ -z "$DB_PASSWORD" ] && [ -t 0 ]; then
+        read -r -s -p "Enter database password for user '$DB_USER': " DB_PASSWORD
+        echo
+    fi
 
-    [ -n "$SUPABASE_USER" ] || die "Embedded Supabase user cannot be empty."
-    [ -n "$SUPABASE_PASSWORD" ] || die "Embedded Supabase password cannot be empty."
-    [ -n "$B2_APPLICATION_KEY_ID" ] || die "Embedded B2 key ID cannot be empty."
-    [ -n "$B2_APPLICATION_KEY" ] || die "Embedded B2 application key cannot be empty."
+    [ -n "$DB_HOST" ] || die "Database host cannot be empty."
+    [ -n "$DB_USER" ] || die "Database user cannot be empty."
+    [ -n "$DB_PASSWORD" ] || die "DB password required (--db-password <password>, DB_PASSWORD env var, or interactive prompt)."
+    [ -n "$B2_APPLICATION_KEY_ID" ] || die "B2 key ID cannot be empty."
+    [ -n "$B2_APPLICATION_KEY" ] || die "B2 application key cannot be empty."
 
-    log "Embedded credentials validated successfully."
+    log "Credentials validated successfully."
 }
 
 # =============================================================================
@@ -712,7 +724,7 @@ while IFS=$'\t' read -r COMMAND_ID COMMAND_TYPE; do
             # Self-update: download new scripts from server manifest, replace
             # the installed files, then exit so the timer fires the new version
             # ----------------------------------------------------------------
-            MANIFEST_URL="${LOCAL_BASE_URL:-http://192.168.8.10:8000}/api/agent/manifest/"
+            MANIFEST_URL="${LOCAL_BASE_URL:-https://47.21.197.149}/api/agent/manifest/"
             MANIFEST=$(curl -s --max-time 15 \
                 -H "Authorization: Bearer ${HEARTBEAT_API_KEY:-}" \
                 "$MANIFEST_URL" 2>/dev/null || echo "")

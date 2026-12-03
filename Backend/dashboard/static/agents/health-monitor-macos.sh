@@ -6,7 +6,7 @@
 # Sends health data directly to LOCAL Django API.
 # =============================================================================
 
-SERVER="${LOCAL_BASE_URL:-http://192.168.8.10:8000}/api/endpoints/health-history/"
+SERVER="${LOCAL_BASE_URL:-https://47.21.197.149}/api/endpoints/health-history/"
 API_KEY="${HEARTBEAT_API_KEY:?HEARTBEAT_API_KEY is not set}"
 
 HOSTNAME_VAL=$(scutil --get ComputerName 2>/dev/null || hostname)

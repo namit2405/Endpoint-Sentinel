@@ -7,10 +7,10 @@
 # Phase 3: Collects MAC, reports WoL, polls for commands
 # =============================================================================
 
-SERVER="${LOCAL_BASE_URL:-http://192.168.8.10:8000}/api/heartbeat/"
+SERVER="${LOCAL_BASE_URL:-https://47.21.197.149}/api/heartbeat/"
 API_KEY="${HEARTBEAT_API_KEY:?HEARTBEAT_API_KEY is not set}"
 AGENT_VERSION="1.1"
-COMMAND_SERVER="http://192.168.8.10:8000/api/agent/commands"
+COMMAND_SERVER="https://47.21.197.149/api/agent/commands"
 
 HOSTNAME_VAL=$(scutil --get ComputerName 2>/dev/null || hostname)
 USERNAME_VAL=$(whoami)
@@ -95,7 +95,7 @@ echo "$CMD_RESP" | grep -oP '"id":\K[0-9]+' 2>/dev/null | while read CMD_ID; do
             fi
             ;;
         update_scripts)
-            MANIFEST_URL="${LOCAL_BASE_URL:-http://192.168.8.10:8000}/api/agent/manifest/"
+            MANIFEST_URL="${LOCAL_BASE_URL:-https://47.21.197.149}/api/agent/manifest/"
             MANIFEST=$(curl -s --max-time 15 \
                 -H "Authorization: Bearer $API_KEY" \
                 "$MANIFEST_URL" 2>/dev/null || echo "")

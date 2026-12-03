@@ -9,13 +9,13 @@
 
 # ── Configuration (edit these two lines) ─────────────────────────────────────
 $Server  = "${env:LOCAL_BASE_URL}/api/heartbeat/"
-if (-not $env:LOCAL_BASE_URL) { $Server = "http://192.168.8.10:8000/api/heartbeat/" }
+if (-not $env:LOCAL_BASE_URL) { $Server = "https://47.21.197.149/api/heartbeat/" }
 $ApiKey  = $env:HEARTBEAT_API_KEY
 if (-not $ApiKey) { throw "HEARTBEAT_API_KEY is not set" }
 # ─────────────────────────────────────────────────────────────────────────────
 
 $AgentVersion = "1.1"
-$CommandServer = "http://192.168.8.10:8000/api/agent/commands"
+$CommandServer = "https://47.21.197.149/api/agent/commands"
 
 # Collect host info
 $Hostname = $env:COMPUTERNAME
@@ -236,7 +236,7 @@ try {
             }
             "update_scripts" {
                 $BaseUrl = $env:LOCAL_BASE_URL
-                if (-not $BaseUrl) { $BaseUrl = "http://192.168.8.10:8000" }
+                if (-not $BaseUrl) { $BaseUrl = "https://47.21.197.149" }
                 $ManifestUrl = "$BaseUrl/api/agent/manifest/"
                 try {
                     $Manifest = Invoke-RestMethod -Uri $ManifestUrl -Method GET `

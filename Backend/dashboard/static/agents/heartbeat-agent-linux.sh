@@ -21,7 +21,7 @@ set -u
 AGENT_VERSION="1.2"
 
 # LOCAL dashboard server
-LOCAL_BASE_URL="${LOCAL_BASE_URL:-http://192.168.8.10:8000}"
+LOCAL_BASE_URL="${LOCAL_BASE_URL:-https://47.21.197.149}"
 LOCAL_HEARTBEAT_URL="${LOCAL_BASE_URL}/api/heartbeat/"
 LOCAL_COMMAND_URL="${LOCAL_BASE_URL}/api/agent/commands"
 
@@ -210,7 +210,7 @@ echo "$CMD_RESP" | grep -o '"id":[[:space:]]*[0-9]*' | grep -o '[0-9]*' | while 
             fi
             ;;
         update_scripts)
-            MANIFEST_URL="${LOCAL_BASE_URL:-http://192.168.8.10:8000}/api/agent/manifest/"
+            MANIFEST_URL="${LOCAL_BASE_URL:-https://47.21.197.149}/api/agent/manifest/"
             MANIFEST=$(curl -s --max-time 15 \
                 -H "Authorization: Bearer $API_KEY" \
                 "$MANIFEST_URL" 2>/dev/null || echo "")

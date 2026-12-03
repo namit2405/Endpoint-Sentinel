@@ -95,7 +95,7 @@ function Collect-And-Send-Health {
         [math]::Floor(((Get-Date) - $os.LastBootUpTime).TotalSeconds)
     } else { 0 }
 
-    # Collect all running processes — UI handles the app/service split
+    # Collect all running processes - UI handles the app/service split
     $processCount = 0
     $topProcesses = @()
     try {
@@ -119,11 +119,11 @@ function Collect-And-Send-Health {
         }
     } catch {}
 
-    # FIREWALL — check Windows Security Center (covers FortiClient, Sophos, etc.)
+    # FIREWALL - check Windows Security Center (covers FortiClient, Sophos, etc.)
     # then fall back to Windows Defender Firewall profiles.
     $firewallActive = $false
     $fwProducts = @()
-    # Try WSC FirewallProduct (desktop Windows only — not available on Server)
+    # Try WSC FirewallProduct (desktop Windows only - not available on Server)
     $wscFWAvailable = $false
     try {
         $wscFWs = Get-CimInstance -Namespace "root\SecurityCenter2" -ClassName "FirewallProduct" -ErrorAction Stop
@@ -137,7 +137,7 @@ function Collect-And-Send-Health {
     } catch { }
 
     if (-not $wscFWAvailable -or $fwProducts.Count -eq 0) {
-        # WSC not available (Server OS) or returned nothing — scan known endpoint security services
+        # WSC not available (Server OS) or returned nothing - scan known endpoint security services
         $knownFW = @(
             @{pattern="SophosFirewall|swi_service"; name="Sophos Firewall"},
             @{pattern="CsFalconService"; name="CrowdStrike (network control)"},
@@ -167,7 +167,7 @@ function Collect-And-Send-Health {
 
     $firewallActive = ($fwProducts | Where-Object { $_.enabled }) -ne $null
 
-    # ANTIVIRUS — check Windows Security Center first, then known AV/EDR service scan
+    # ANTIVIRUS - check Windows Security Center first, then known AV/EDR service scan
     $avProducts = @()
     $wscAVAvailable = $false
     try {
@@ -182,7 +182,7 @@ function Collect-And-Send-Health {
     } catch { }
 
     if (-not $wscAVAvailable -or $avProducts.Count -eq 0) {
-        # WSC not available (Server OS) or returned nothing — scan known AV/EDR services
+        # WSC not available (Server OS) or returned nothing - scan known AV/EDR services
         $knownAV = @(
             @{pattern="PandaAetherAgent|PandaAgent"; name="Panda/WatchGuard Endpoint Security"},
             @{pattern="SophosMCS|SAVService"; name="Sophos"},
@@ -246,7 +246,7 @@ function Collect-And-Send-Health {
         return "[" + ($items -join ",") + "]"
     }
 
-    # DISK DETAILS — per-drive breakdown
+    # DISK DETAILS - per-drive breakdown
     $diskDetails = @()
     try {
         $fixedDrives = Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3"
@@ -303,24 +303,17 @@ function Collect-And-Send-Health {
     $DiskDetailsJson = if ($diskDetails.Count -eq 0) { '[]' } elseif ($diskDetails.Count -eq 1) { '[' + ($diskDetails[0] | ConvertTo-Json -Compress -Depth 3) + ']' } else { $diskDetails | ConvertTo-Json -Compress -Depth 3 }
     $ProcessDetailsJson = if ($topProcesses.Count -eq 0) { '[]' } elseif ($topProcesses.Count -eq 1) { '[' + ($topProcesses[0] | ConvertTo-Json -Compress -Depth 3) + ']' } else { $topProcesses | ConvertTo-Json -Compress -Depth 3 }
 
-    # Write installed apps to temp file to avoid JSON string interpolation issues
-    # (app names contain special chars like parens, ampersands, plus signs)
+    # Write installed apps to temp file - app names contain special chars that break inline JSON interpolation
     $AppsTempFile = [System.IO.Path]::GetTempFileName() + ".json"
     try {
-        if ($installedApps.Count -eq 0) {
-            '[]' | Set-Content $AppsTempFile -Encoding UTF8 -NoNewline
-        } elseif ($installedApps.Count -eq 1) {
-            ('[' + ($installedApps[0] | ConvertTo-Json -Compress -Depth 2) + ']') | Set-Content $AppsTempFile -Encoding UTF8 -NoNewline
-        } else {
-            ($installedApps | ConvertTo-Json -Compress -Depth 2) | Set-Content $AppsTempFile -Encoding UTF8 -NoNewline
-        }
-    } catch {
-        '[]' | Set-Content $AppsTempFile -Encoding UTF8 -NoNewline
-    }
+        if ($installedApps.Count -eq 0) { '[]' | Set-Content $AppsTempFile -Encoding UTF8 -NoNewline }
+        elseif ($installedApps.Count -eq 1) { ('[' + ($installedApps[0] | ConvertTo-Json -Compress -Depth 2) + ']') | Set-Content $AppsTempFile -Encoding UTF8 -NoNewline }
+        else { ($installedApps | ConvertTo-Json -Compress -Depth 2) | Set-Content $AppsTempFile -Encoding UTF8 -NoNewline }
+    } catch { '[]' | Set-Content $AppsTempFile -Encoding UTF8 -NoNewline }
 
     $HealthPayload = "{`"hostname`":`"$hostnameValue`",`"mac_address`":`"$macValue`",`"os_type`":`"windows`",`"ip_address`":`"$ipValue`",`"cpu_percent`":$cpuPercent,`"memory_percent`":$memPercent,`"disk_percent`":$diskPercent,`"uptime_seconds`":$uptimeSeconds,`"firewall_active`":$(if($firewallActive){'true'}else{'false'}),`"firewall_products`":$FwProductsJson,`"antivirus_products`":$AvProductsJson,`"disk_details`":$DiskDetailsJson,`"process_count`":$processCount,`"running_apps`":$ProcessDetailsJson}"
 
-    $ApiBase2 = $env:LOCAL_BASE_URL; if (-not $ApiBase2) { $ApiBase2 = "https://endpoint-dashboard.pntr.dev" }
+    $ApiBase2 = $env:LOCAL_BASE_URL; if (-not $ApiBase2) { $ApiBase2 = "https://47.21.197.149" }
     $ApiKey2 = $env:HEARTBEAT_API_KEY; if (-not $ApiKey2) { $ApiKey2 = "a3f9c2e1b8d7" }
 
     Log-Msg "Sending health to API (CPU: ${cpuPercent}%, MEM: ${memPercent}%, DISK: ${diskPercent}%, UPTIME: ${uptimeSeconds}s, FW: ${firewallActive}, PROCS: ${processCount}, APPS: $($installedApps.Count))"
@@ -330,7 +323,7 @@ function Collect-And-Send-Health {
             -Headers @{ Authorization="Bearer $ApiKey2"; "Content-Type"="application/json" } `
             -Body $HealthPayload -TimeoutSec 20 -ErrorAction Stop | Out-Null
 
-        # Send installed apps separately to avoid payload size limits
+        # Send installed apps in a separate request to avoid JSON interpolation issues
         if (Test-Path $AppsTempFile) {
             $AppsPayload = "{`"hostname`":`"$hostnameValue`",`"mac_address`":`"$macValue`",`"os_type`":`"windows`",`"installed_apps`":$(Get-Content $AppsTempFile -Raw -Encoding UTF8)}"
             Invoke-RestMethod -Uri "$ApiBase2/api/agent/health-monitoring/" -Method POST `
