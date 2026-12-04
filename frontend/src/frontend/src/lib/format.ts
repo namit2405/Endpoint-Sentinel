@@ -24,7 +24,8 @@ export function timeAgo(timestamp: number, now = Date.now()): string {
 }
 
 /** Format a 0-100 value as a percentage string. */
-export function formatPercent(value: number): string {
+export function formatPercent(value: number | null): string {
+  if (value === null) return "Unavailable";
   return `${Math.round(value)}%`;
 }
 
@@ -49,6 +50,8 @@ export function healthStatusColor(status: HealthStatus): string {
       return "text-warning";
     case "critical":
       return "text-destructive";
+    default:
+      return "text-muted-foreground";
   }
 }
 
@@ -113,6 +116,8 @@ export function healthStatusBg(status: HealthStatus): string {
       return "bg-warning/15 text-warning";
     case "critical":
       return "bg-destructive/15 text-destructive";
+    default:
+      return "bg-muted text-muted-foreground";
   }
 }
 
@@ -136,8 +141,16 @@ export function riskBarColor(score: number): string {
 }
 
 /** Map a utilization percentage to a progress-bar color token. */
-export function utilizationBarColor(value: number): string {
+export function utilizationBarColor(value: number | null): string {
+  if (value === null) return "bg-muted";
   if (value <= 70) return "bg-primary";
   if (value <= 85) return "bg-warning";
   return "bg-destructive";
+}
+
+export function connectionStatus(lastSeen: number, now = Date.now()): ConnectionStatus {
+  const age = now - lastSeen;
+  if (age <= 60_000) return "online";
+  if (age <= 120_000) return "warning";
+  return "offline";
 }

@@ -1,151 +1,90 @@
 import App from "@/App";
-import { clear, login, mockIdentity, setAuthState } from "@/test/authMock";
-import { act, render, screen } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { clearStoredAuth, getStoredAccountType, getStoredToken } from "@/lib/auth";
+import { labFetch, seedSession } from "@/test/authMock";
+import { renderApp } from "@/test/renderApp";
+import { render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-/**
- * Covers the authentication gate added by this change: unauthenticated
- * visitors land on the sign-in screen, signing in via Internet Identity with
- * either account type grants dashboard access, the account type persists
- * across refresh, sign-out returns to sign-in and blocks dashboard routes,
- * and the /signin <-> dashboard redirects hold.
- *
- * `useInternetIdentity` is mocked (see src/test/authMock.ts); the real
- * @caffeineai/core-infrastructure package does not resolve in jsdom.
- */
-describe("Authentication gate", () => {
-  it("shows the sign-in screen with both account options to an unauthenticated visitor", async () => {
-    setAuthState({ isAuthenticated: false, identity: null });
-    render(<App />);
+const signInTitle = { name: "Sign in to VP-INFRA" };
+const overviewTitle = { name: "Overview" };
 
-    expect(
-      await screen.findByRole("heading", {
-        name: "Sign in to VP-infra",
-      }),
-    ).toBeInTheDocument();
+async function loginAs(account: "company" | "individual") {
+  clearStoredAuth();
+  const { user } = renderApp();
+  await screen.findByRole("heading", signInTitle);
+  await user.click(screen.getByRole("button", { name: account === "company" ? /Company Account/ : /Individual Account/ }));
+  await user.type(screen.getByLabelText("Username"), "lab-user");
+  await user.type(screen.getByLabelText("Password"), "fixture-password");
+  await user.click(screen.getByRole("button", { name: "Sign In" }));
+  await screen.findByRole("heading", overviewTitle);
+  expect(labFetch).toHaveBeenCalledWith(expect.stringMatching(/\/api\/auth\/login\/$/), expect.objectContaining({
+    method: "POST",
+    body: JSON.stringify({ username: "lab-user", password: "fixture-password", account_type: account }),
+  }));
+  expect(getStoredAccountType()).toBe(account);
+}
+
+describe("Django sign-in and account selection", () => {
+  it("shows both account options to an unauthenticated visitor", async () => {
+    clearStoredAuth();
+    render(<App />);
+    expect(await screen.findByRole("heading", signInTitle)).toBeInTheDocument();
     expect(screen.getByText("Individual Account")).toBeInTheDocument();
     expect(screen.getByText("Company Account")).toBeInTheDocument();
-    // The dashboard must not render for an unauthenticated visitor.
-    expect(
-      screen.queryByRole("heading", { name: "Overview" }),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", overviewTitle)).not.toBeInTheDocument();
   });
 
-  it("signs in with the Individual account and reaches the dashboard with the badge", async () => {
-    setAuthState({ isAuthenticated: false, identity: null });
-    const user = userEvent.setup();
-    render(<App />);
-
-    await screen.findByRole("heading", {
-      name: "Sign in to VP-infra",
-    });
-    await user.click(screen.getByText("Individual Account"));
-    await user.click(
-      screen.getByRole("button", { name: /Continue with Internet Identity/ }),
-    );
-
-    expect(login).toHaveBeenCalled();
-
-    // Simulate Internet Identity completing authentication.
-    act(() => {
-      setAuthState({ isAuthenticated: true, identity: mockIdentity() });
-    });
-
-    expect(
-      await screen.findByRole("heading", { name: "Overview" }),
-    ).toBeInTheDocument();
-    expect(await screen.findByText("Individual Account")).toBeInTheDocument();
+  it("signs in as an individual, renders the account, and makes account-scoped requests", async () => {
+    await loginAs("individual");
+    expect(screen.getByText("Lab Individual")).toBeInTheDocument();
+    await waitFor(() => expect(labFetch).toHaveBeenCalledWith(
+      expect.stringMatching(/\/api\/endpoints\/status\/$/),
+      expect.objectContaining({ headers: expect.objectContaining({
+        Authorization: "Token isolated-fixture-token", "X-Account-Type": "individual",
+      }) }),
+    ));
   });
 
-  it("signs in with the Company account and reaches the dashboard with the badge", async () => {
-    setAuthState({ isAuthenticated: false, identity: null });
-    const user = userEvent.setup();
-    render(<App />);
-
-    await screen.findByRole("heading", {
-      name: "Sign in to VP-infra",
-    });
-    await user.click(screen.getByText("Company Account"));
-    await user.click(
-      screen.getByRole("button", { name: /Continue with Internet Identity/ }),
-    );
-
-    expect(login).toHaveBeenCalled();
-
-    act(() => {
-      setAuthState({ isAuthenticated: true, identity: mockIdentity() });
-    });
-
-    expect(
-      await screen.findByRole("heading", { name: "Overview" }),
-    ).toBeInTheDocument();
-    expect(await screen.findByText("Company Account")).toBeInTheDocument();
+  it("signs in as a company and renders the company name", async () => {
+    await loginAs("company");
+    expect(screen.getByText("Lab Company")).toBeInTheDocument();
   });
 
-  it("persists the signed-in account type across a page refresh", async () => {
-    // Simulate a prior sign-in that stored the account type under the principal.
-    window.localStorage.setItem(
-      "sentinel.accountType.test-principal-aaaaa",
-      "company",
-    );
-    setAuthState({ isAuthenticated: true, identity: mockIdentity() });
+  it("persists the signed-in account type across a remount", async () => {
+    seedSession("company");
+    const first = render(<App />);
+    expect(await screen.findByText("Lab Company")).toBeInTheDocument();
+    first.unmount();
     render(<App />);
-
-    expect(
-      await screen.findByRole("heading", { name: "Overview" }),
-    ).toBeInTheDocument();
-    expect(await screen.findByText("Company Account")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", overviewTitle)).toBeInTheDocument();
+    expect(screen.getByText("Lab Company")).toBeInTheDocument();
   });
 
-  it("signs out, returns to the sign-in screen, and blocks dashboard routes", async () => {
-    setAuthState({ isAuthenticated: true, identity: mockIdentity() });
-    const user = userEvent.setup();
-    render(<App />);
-
-    await screen.findByRole("heading", { name: "Overview" });
+  it("revokes the Django token on sign-out and blocks the dashboard locally", async () => {
+    const { user } = renderApp();
+    await screen.findByRole("heading", overviewTitle);
     await user.click(screen.getByRole("button", { name: "Sign out" }));
-
-    expect(clear).toHaveBeenCalled();
-
-    act(() => {
-      setAuthState({ isAuthenticated: false, identity: null });
+    expect(await screen.findByRole("heading", signInTitle)).toBeInTheDocument();
+    expect(getStoredToken()).toBeNull();
+    expect(screen.queryByRole("heading", overviewTitle)).not.toBeInTheDocument();
+    expect(labFetch).toHaveBeenCalledWith(expect.stringMatching(/\/api\/auth\/logout\/$/), {
+      method: "POST", headers: { Authorization: "Token isolated-fixture-token" },
     });
-
-    expect(
-      await screen.findByRole("heading", {
-        name: "Sign in to VP-infra",
-      }),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByRole("heading", { name: "Overview" }),
-    ).not.toBeInTheDocument();
   });
 
-  it("redirects a signed-in user on /signin to the dashboard", async () => {
-    setAuthState({ isAuthenticated: true, identity: mockIdentity() });
+  it("redirects a signed-in visitor from /signin to the dashboard", async () => {
     window.history.pushState({}, "", "/signin");
     window.dispatchEvent(new PopStateEvent("popstate"));
     render(<App />);
-
-    expect(
-      await screen.findByRole("heading", { name: "Overview" }),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole("heading", overviewTitle)).toBeInTheDocument();
   });
 
-  it("redirects a signed-out user on a dashboard route to the sign-in screen", async () => {
-    setAuthState({ isAuthenticated: false, identity: null });
+  it("redirects a signed-out visitor on the live route to sign-in", async () => {
+    clearStoredAuth();
     window.history.pushState({}, "", "/live");
     window.dispatchEvent(new PopStateEvent("popstate"));
     render(<App />);
-
-    expect(
-      await screen.findByRole("heading", {
-        name: "Sign in to VP-infra",
-      }),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByRole("heading", { name: "Live Status" }),
-    ).not.toBeInTheDocument();
+    expect(await screen.findByRole("heading", signInTitle)).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Live Status" })).not.toBeInTheDocument();
   });
 });

@@ -1,11 +1,5 @@
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Tooltip,
@@ -18,12 +12,12 @@ import type { EndpointStatus } from "@/lib/types";
 import { useEndpoints } from "@/lib/useEndpoints";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { Check, ChevronsUpDown, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 
 const MAX_COMPARE = 3;
 
 type RowValue = {
-  raw: string | number | boolean;
+  raw: string | number | boolean | null;
   display: React.ReactNode;
 };
 
@@ -58,11 +52,11 @@ const ROWS: CompareRow[] = [
           <div className="h-1.5 w-16 overflow-hidden rounded-full bg-primary/20">
             <div
               className={`h-full rounded-full ${utilizationBarColor(e.cpu_percent)}`}
-              style={{ width: `${e.cpu_percent}%` }}
+              style={{ width: `${e.cpu_percent ?? 0}%` }}
             />
           </div>
           <span className="font-mono text-sm">
-            {formatPercent(e.cpu_percent)}
+            {(e.metric_states?.cpu_percent ?? e.metrics_state) === "stale" ? "Stale" : formatPercent(e.cpu_percent)}
           </span>
         </div>
       ),
@@ -77,11 +71,11 @@ const ROWS: CompareRow[] = [
           <div className="h-1.5 w-16 overflow-hidden rounded-full bg-primary/20">
             <div
               className={`h-full rounded-full ${utilizationBarColor(e.memory_percent)}`}
-              style={{ width: `${e.memory_percent}%` }}
+              style={{ width: `${e.memory_percent ?? 0}%` }}
             />
           </div>
           <span className="font-mono text-sm">
-            {formatPercent(e.memory_percent)}
+            {(e.metric_states?.memory_percent ?? e.metrics_state) === "stale" ? "Stale" : formatPercent(e.memory_percent)}
           </span>
         </div>
       ),
@@ -91,7 +85,7 @@ const ROWS: CompareRow[] = [
     label: "Firewall",
     getValue: (e) => ({
       raw: e.firewall_active,
-      display: e.firewall_active ? (
+      display: e.firewall_active == null ? <span>Unavailable</span> : e.firewall_active ? (
         <Badge variant="secondary" className="bg-success/15 text-success">
           Enabled
         </Badge>
@@ -109,7 +103,7 @@ const ROWS: CompareRow[] = [
     label: "Antivirus",
     getValue: (e) => ({
       raw: e.antivirus_active,
-      display: e.antivirus_active ? (
+      display: e.antivirus_active == null ? <span>Unavailable</span> : e.antivirus_active ? (
         <Badge variant="secondary" className="bg-success/15 text-success">
           Active
         </Badge>
@@ -177,6 +171,7 @@ export default function ComparePage() {
     search.mac.slice(0, MAX_COMPARE),
   );
   const [open, setOpen] = useState(false);
+  const selectorButton = useRef<HTMLButtonElement>(null);
 
   const selected = useMemo(
     () =>
@@ -336,22 +331,33 @@ export default function ComparePage() {
                 {selected.length}/{MAX_COMPARE}
               </Badge>
             </div>
-            <Popover open={open} onOpenChange={setOpen}>
-              <PopoverTrigger asChild>
+            <div
+              className="relative"
+              onKeyDown={(event) => {
+                if (open && event.key === "Escape") {
+                  event.preventDefault();
+                  setOpen(false);
+                  selectorButton.current?.focus();
+                }
+              }}
+            >
                 <Button
                   variant="outline"
                   size="sm"
+                  ref={selectorButton}
                   data-ocid="compare.select"
-                  disabled={selected.length >= MAX_COMPARE}
                   aria-label="Add endpoints to compare"
+                  aria-expanded={open}
+                  aria-controls="compare-endpoint-options"
+                  onClick={() => setOpen((current) => !current)}
                 >
                   <ChevronsUpDown className="mr-2 h-4 w-4" />
                   Add endpoint
                 </Button>
-              </PopoverTrigger>
-              <PopoverContent
-                className="w-72 p-0"
-                align="end"
+              <div
+                id="compare-endpoint-options"
+                hidden={!open}
+                className="absolute right-0 z-20 mt-2 w-72 rounded-md border border-border bg-popover text-popover-foreground shadow-md"
                 data-ocid="compare.select_popover"
               >
                 <div className="border-b border-border px-3 py-2 text-xs font-medium text-muted-foreground">
@@ -370,11 +376,12 @@ export default function ComparePage() {
                           disabled ? "cursor-not-allowed opacity-50" : ""
                         }`}
                       >
-                        <Checkbox
+                        <input
+                          type="checkbox"
                           id={`compare-${e.mac_address}`}
                           checked={checked}
                           disabled={disabled}
-                          onCheckedChange={() => toggleEndpoint(e.mac_address)}
+                          onChange={() => toggleEndpoint(e.mac_address)}
                           aria-label={`Compare ${e.hostname}`}
                         />
                         <div className="flex min-w-0 flex-col">
@@ -389,8 +396,8 @@ export default function ComparePage() {
                     );
                   })}
                 </div>
-              </PopoverContent>
-            </Popover>
+              </div>
+            </div>
           </div>
 
           {selected.length > 0 && (

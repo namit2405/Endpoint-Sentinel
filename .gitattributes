@@ -1,0 +1,4 @@
+Backend/Installer/Windows/package/* -text
+Backend/Installer/Windows/windows_audit.ps1 -text
+*.sh text eol=lf
+docker/*.conf text eol=lf

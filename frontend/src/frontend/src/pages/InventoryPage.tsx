@@ -95,9 +95,9 @@ function matchesFilters(e: EndpointStatus, f: Filters): boolean {
   if (f.os !== "all" && e.os !== f.os) return false;
   if (f.risk !== "all" && e.audit.riskLevel !== f.risk) return false;
   if (f.firewall === "on" && !e.firewall_active) return false;
-  if (f.firewall === "off" && e.firewall_active) return false;
+  if (f.firewall === "off" && e.firewall_active !== false) return false;
   if (f.antivirus === "on" && !e.antivirus_active) return false;
-  if (f.antivirus === "off" && e.antivirus_active) return false;
+  if (f.antivirus === "off" && e.antivirus_active !== false) return false;
   if (f.deviceType !== "all" && e.device_type !== f.deviceType) return false;
   if (
     f.cpuModel &&
@@ -107,7 +107,7 @@ function matchesFilters(e: EndpointStatus, f: Filters): boolean {
   const ram = e.audit.hardware.ramGb;
   if (ram < f.ramMin || ram > f.ramMax) return false;
   const disk = e.audit.hardware.diskPercent;
-  if (disk < f.diskMin || disk > f.diskMax) return false;
+  if (disk != null && (disk < f.diskMin || disk > f.diskMax)) return false;
   return true;
 }
 
@@ -118,9 +118,9 @@ function sortValue(e: EndpointStatus, key: SortKey): number {
     case "lastSeen":
       return e.last_seen;
     case "cpu":
-      return e.cpu_percent;
+      return e.cpu_percent ?? -1;
     case "memory":
-      return e.memory_percent;
+      return e.memory_percent ?? -1;
   }
 }
 
@@ -153,16 +153,16 @@ function toCsv(endpoints: EndpointStatus[]): string {
     e.os,
     e.ip_address,
     e.mac_address,
-    String(e.health_score),
+    e.health_score == null ? e.health_status : String(e.health_score),
     e.health_status,
     String(e.audit.riskScore),
     riskLabel(e.audit.riskLevel),
     e.audit.hardware.cpuModel,
     String(e.audit.hardware.cpuCores),
     String(e.audit.hardware.ramGb),
-    String(e.cpu_percent),
-    String(e.memory_percent),
-    String(e.audit.hardware.diskPercent),
+    String(e.cpu_percent ?? ""),
+    String(e.memory_percent ?? ""),
+    String(e.audit.hardware.diskPercent ?? ""),
     String(e.audit.pendingUpdates),
     e.firewall_active ? "Active" : "Disabled",
     e.antivirus_active ? "Active" : "Disabled",
@@ -205,6 +205,7 @@ function exportPdf(endpoints: EndpointStatus[]): void {
   doc.setFontSize(15);
   doc.setFont("helvetica", "bold");
   doc.text("Dashboard Snapshot", 14, 43);
+  const scores = endpoints.flatMap((endpoint) => endpoint.health_score == null ? [] : [endpoint.health_score]);
   autoTable(doc, {
     startY: 48,
     theme: "plain",
@@ -222,7 +223,7 @@ function exportPdf(endpoints: EndpointStatus[]): void {
     body: [
       [
         endpoints.length,
-        `${Math.round(endpoints.reduce((sum, endpoint) => sum + endpoint.health_score, 0) / Math.max(endpoints.length, 1))}%`,
+        scores.length ? `${Math.round(scores.reduce((sum, score) => sum + score, 0) / scores.length)}%` : "Unavailable",
         endpoints.filter((e) => e.health_status === "healthy").length,
         endpoints.filter((e) => e.health_status === "warning").length,
         endpoints.filter((e) => e.health_status === "critical").length,
@@ -318,14 +319,14 @@ function exportPdf(endpoints: EndpointStatus[]): void {
       e.os,
       e.ip_address,
       e.mac_address,
-      `${e.health_score}%`,
+      e.health_score == null ? e.health_status : `${e.health_score}%`,
       e.health_status,
       `${e.audit.riskScore} / ${riskLabel(e.audit.riskLevel)}`,
       `${e.cpu_percent}%`,
       `${e.memory_percent}%`,
       `${e.audit.hardware.diskPercent}%`,
-      e.firewall_active ? "On" : "Off",
-      e.antivirus_active ? "On" : "Off",
+      e.firewall_active == null ? "Unavailable" : e.firewall_active ? "On" : "Off",
+      e.antivirus_active == null ? "Unavailable" : e.antivirus_active ? "On" : "Off",
       e.wol_enabled === null ? "?" : e.wol_enabled ? "On" : "Off",
       String(e.audit.pendingUpdates),
     ]),
@@ -339,7 +340,7 @@ function exportPdf(endpoints: EndpointStatus[]): void {
 }
 
 export default function InventoryPage() {
-  const { endpoints, isRefreshing, refresh } = useEndpoints();
+  const { endpoints, isRefreshing, refresh, error: endpointsError } = useEndpoints();
   const [search, setSearch] = useState("");
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS);
@@ -348,6 +349,7 @@ export default function InventoryPage() {
   const [loading, setLoading] = useState(true);
   const [fetchingLatest, setFetchingLatest] = useState(false);
   const [fetchLatestError, setFetchLatestError] = useState<string | null>(null);
+  const [fetchLatestNotice, setFetchLatestNotice] = useState<string | null>(null);
 
   // Simulate a brief initial load so skeleton states are visible.
   useEffect(() => {
@@ -421,8 +423,10 @@ export default function InventoryPage() {
   const handleFetchLatest = async () => {
     setFetchingLatest(true);
     setFetchLatestError(null);
+    setFetchLatestNotice(null);
     try {
-      await apiClient.fetchLatestReports();
+      const result = await apiClient.fetchLatestReports();
+      if (result.status === "skipped") setFetchLatestNotice(result.message);
       refresh();
     } catch (error) {
       setFetchLatestError(
@@ -528,6 +532,16 @@ export default function InventoryPage() {
       {fetchLatestError && (
         <p className="text-sm text-destructive" role="alert">
           {fetchLatestError}
+        </p>
+      )}
+      {fetchLatestNotice && (
+        <p className="text-sm text-muted-foreground" role="status">
+          {fetchLatestNotice}
+        </p>
+      )}
+      {endpointsError && (
+        <p className="text-sm text-destructive" role="alert">
+          Endpoint data could not be refreshed. {endpointsError}
         </p>
       )}
 
@@ -992,18 +1006,14 @@ export default function InventoryPage() {
                     {timeAgo(e.last_seen)}
                   </TableCell>
                   <TableCell
-                    className={`font-mono ${riskScoreColor(
-                      e.cpu_percent,
-                    )}`}
+                    className={`font-mono ${riskScoreColor(e.cpu_percent ?? 0)}`}
                   >
-                    {formatPercent(e.cpu_percent)}
+                    {(e.metric_states?.cpu_percent ?? e.metrics_state) === "stale" ? "Stale" : formatPercent(e.cpu_percent)}
                   </TableCell>
                   <TableCell
-                    className={`font-mono ${riskScoreColor(
-                      e.memory_percent,
-                    )}`}
+                    className={`font-mono ${riskScoreColor(e.memory_percent ?? 0)}`}
                   >
-                    {formatPercent(e.memory_percent)}
+                    {(e.metric_states?.memory_percent ?? e.metrics_state) === "stale" ? "Stale" : formatPercent(e.memory_percent)}
                   </TableCell>
                   <TableCell className="font-mono text-muted-foreground">
                     {formatPercent(e.audit.hardware.diskPercent)}

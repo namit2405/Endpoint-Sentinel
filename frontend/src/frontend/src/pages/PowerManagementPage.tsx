@@ -1,3 +1,4 @@
+import { connectionStatus } from "@/lib/format";
 import { Badge } from "@/components/ui/badge";
 import {
   AlertDialog,
@@ -110,7 +111,7 @@ export default function PowerManagementPage() {
           {message && <p className="mb-4 rounded-lg border border-border bg-muted/40 p-3 text-sm text-foreground">{message}</p>}
           <div className="divide-y divide-border">
             {endpoints.map((endpoint) => {
-              const online = endpoint.last_seen > Date.now() - 120000;
+              const online = connectionStatus(endpoint.last_seen) !== "offline";
               const actionBusy = busy?.startsWith(`${endpoint.hostname}:`);
               return (
                 <div key={endpoint.mac_address} className="flex flex-col gap-4 py-4 first:pt-0 last:pb-0 lg:flex-row lg:items-center lg:justify-between">

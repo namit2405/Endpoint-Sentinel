@@ -1,0 +1,9 @@
+{
+  "version": "2.1.1",
+  "sha256": {
+    "windows-agent.ps1": "9c9ab39f7dcc354d425876b2e342da411364178180623024378a75925f283f12",
+    "windows-audit.ps1": "ca9af80c508796d0aedf6c07a34d5fe7e50f83bb2a0d66e01fe3c3daa6d29141",
+    "windows-integrity.ps1": "7b788a2e438dbce5ec54ccea25baaecd14b080d5dd6771fe3ea3b05d3d63766d",
+    "windows-version.txt": "7b3ff271f1373cfb97e9e53349794e1450f3794e4c0788c54a2060c7596da821"
+  }
+}

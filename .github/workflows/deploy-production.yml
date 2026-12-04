@@ -1,0 +1,47 @@
+name: Approved production application deployment
+on:
+  workflow_dispatch:
+    inputs:
+      image:
+        description: Reviewed immutable ghcr.io/namit2405/endpoint-sentinel image digest
+        required: true
+        type: string
+      operation:
+        description: Application operation
+        required: true
+        type: choice
+        options: [deploy, rollback]
+      authorization:
+        description: Enter APPROVE APPLICATION ONLY after production change authorization
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: endpoint-sentinel-production
+  cancel-in-progress: false
+
+jobs:
+  application:
+    if: github.ref == 'refs/heads/main' && inputs.authorization == 'APPROVE APPLICATION ONLY'
+    # Configure required reviewers and prevent self-review in repository settings.
+    environment: production
+    runs-on: ubuntu-latest
+    steps:
+      - name: Apply reviewed digest through the host's approved Compose runner
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          RELEASE_IMAGE: ${{ inputs.image }}
+          RELEASE_OPERATION: ${{ inputs.operation }}
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          fingerprint: ${{ secrets.DEPLOY_HOST_FINGERPRINT }}
+          envs: RELEASE_IMAGE,RELEASE_OPERATION
+          command_timeout: 10m
+          script: |
+            set -eu
+            bash /data/endpoint-sentinel/deployment/deploy-app.sh "$RELEASE_OPERATION" "$RELEASE_IMAGE"

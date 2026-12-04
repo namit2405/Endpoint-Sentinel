@@ -258,10 +258,11 @@ export default function SignInPage() {
             {/* Credentials form */}
             <div className="mt-6 space-y-4">
               <div>
-                <label className="block text-sm font-medium text-foreground mb-1.5">
+                <label htmlFor="signin-username" className="block text-sm font-medium text-foreground mb-1.5">
                   Username
                 </label>
                 <Input
+                  id="signin-username"
                   type="text"
                   placeholder="Enter your username"
                   value={username}
@@ -271,10 +272,11 @@ export default function SignInPage() {
                 />
               </div>
               <div>
-                <label className="block text-sm font-medium text-foreground mb-1.5">
+                <label htmlFor="signin-password" className="block text-sm font-medium text-foreground mb-1.5">
                   Password
                 </label>
                 <Input
+                  id="signin-password"
                   type="password"
                   placeholder="Enter your password"
                   value={password}

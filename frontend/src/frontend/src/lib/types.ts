@@ -1,4 +1,4 @@
-export type OS = "Windows" | "Linux" | "macOS";
+export type OS = "Windows" | "Linux" | "macOS" | "Unknown";
 
 export interface ServiceInfo {
   name: string;
@@ -16,6 +16,7 @@ export interface SoftwareInfo {
   name: string;
   version?: string;
   publisher?: string;
+  scope?: "machine" | "user" | "package";
 }
 
 export interface UserInfo {
@@ -53,13 +54,13 @@ export interface RawData {
   installed_packages_count?: number;
 }
 
-export type HealthStatus = "healthy" | "warning" | "critical";
+export type HealthStatus = "healthy" | "warning" | "critical" | "unknown" | "incomplete" | "stale";
 
 export interface ProcessInfo {
   name: string;
   display_name?: string;
   pid: number;
-  cpu_percent: number;
+  cpu_percent: number | null;
   memory_mb: number;
 }
 
@@ -110,7 +111,7 @@ export interface EndpointAudit {
     cpuModel: string;
     ramGb: number;
     architecture: string;
-    diskPercent: number;
+    diskPercent: number | null;
   };
   security: SecurityControls;
   pendingUpdates: number;
@@ -130,21 +131,37 @@ export interface EndpointAudit {
   raw_data?: RawData;
 }
 
+export interface UserSession {
+  id: number;
+  username: string;
+  state: "active" | "disconnected" | "other";
+  type: "console" | "rdp" | "unknown";
+}
+
+export interface EndpointNetwork {
+  interface?: string;
+  address?: string;
+  local_mac?: string;
+  link_speed_bps?: number | null;
+  bytes_sent?: number | null;
+  bytes_received?: number | null;
+}
+
 export interface EndpointStatus {
   hostname: string;
   mac_address: string;
   ip_address: string;
   os: OS;
-  cpu_percent: number;
-  memory_percent: number;
-  disk_percent: number;
+  cpu_percent: number | null;
+  memory_percent: number | null;
+  disk_percent: number | null;
   uptime_seconds: number | null;
-  health_score: number;
+  health_score: number | null;
   health_status: HealthStatus;
   wol_enabled: boolean | null;
   device_type: DeviceType;
-  firewall_active: boolean;
-  antivirus_active: boolean;
+  firewall_active: boolean | null;
+  antivirus_active: boolean | null;
   firewall_products: SecurityProduct[];
   antivirus_products: SecurityProduct[];
   disk_details: DiskDetail[];
@@ -152,7 +169,12 @@ export interface EndpointStatus {
   installed_apps: SoftwareInfo[];
   process_count: number | null;
   last_seen: number;
-  last_health_check: number;
+  last_health_check: number | null;
+  last_inventory_check?: number | null;
+  metrics_state?: "fresh" | "stale" | "unavailable";
+  metric_states?: Record<string, "fresh" | "stale" | "unavailable">;
+  user_sessions?: UserSession[] | null;
+  network?: EndpointNetwork | null;
   connection_uptime: number;
   audit: EndpointAudit;
 }

@@ -19,7 +19,7 @@ describe("Dashboard shell chrome", () => {
       screen.getByText("Executive summary of fleet health and risk"),
     ).toBeInTheDocument();
 
-    await navigateTo("Live Status");
+    await navigateTo("Current Status");
     expect(
       screen.getAllByRole("heading", { name: "Live Status" }).length,
     ).toBeGreaterThan(0);

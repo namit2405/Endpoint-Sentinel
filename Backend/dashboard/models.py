@@ -132,6 +132,8 @@ class EndpointDevice(models.Model):
     """Canonical identity and ownership record for one endpoint device."""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     mac_address = models.CharField(max_length=17, unique=True, db_index=True)
+    agent_token_digest = models.CharField(max_length=64, blank=True, null=True)
+    agent_enforced_at = models.DateTimeField(null=True, blank=True)
     hostname = models.CharField(max_length=255)
     ip_address = models.GenericIPAddressField(null=True, blank=True)
     os = models.CharField(max_length=255, null=True, blank=True)
@@ -181,6 +183,12 @@ class EndpointStatus(models.Model):
     last_seen = models.DateTimeField()
     connection_started_at = models.DateTimeField(null=True, blank=True)
     last_health_check = models.DateTimeField(null=True, blank=True)
+    last_inventory_check = models.DateTimeField(null=True, blank=True)
+    health_sample_at = models.DateTimeField(null=True, blank=True)
+    telemetry_observed_at = models.JSONField(null=True, blank=True)
+    inventory_sample_at = models.DateTimeField(null=True, blank=True)
+    user_sessions = models.JSONField(null=True, blank=True)
+    network = models.JSONField(null=True, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
     
     # ── Power management ──────────────────────────────────────────────────
@@ -230,27 +238,17 @@ class EndpointStatus(models.Model):
     
     @property
     def presence(self):
-        """Determine if endpoint is online based on last_seen timestamp."""
-        from django.utils import timezone
-        from datetime import timedelta
-        
-        if not self.last_seen:
-            return "offline"
-        
-        time_since_seen = timezone.now() - self.last_seen
-        if time_since_seen < timedelta(minutes=5):
-            return "online"
-        elif time_since_seen < timedelta(hours=1):
-            return "idle"
-        else:
-            return "offline"
-    
+        from django.utils.timezone import now
+        from .presence import presence_at
+
+        return presence_at(self.last_seen, now())
+
     @property
     def presence_label(self):
         """Human-readable presence label."""
         return {
             "online": "Online",
-            "idle": "Idle (last seen < 1h)",
+            "warning": "Heartbeat delayed",
             "offline": "Offline"
         }.get(self.presence, "Unknown")
 

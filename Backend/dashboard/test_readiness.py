@@ -1,0 +1,328 @@
+from datetime import timedelta
+from io import BytesIO, StringIO
+from unittest import skipUnless
+from unittest.mock import MagicMock, patch
+
+from django.contrib.admin.models import LogEntry
+from django.contrib.auth import get_user_model
+from django.core.management import call_command
+from django.core.management.base import CommandError
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
+from django.test import TestCase, TransactionTestCase, override_settings
+from django.test.utils import CaptureQueriesContext
+from django.utils.timezone import now
+from rest_framework.authtoken.models import Token
+
+from .package_catalog import PackageIntegrityError
+from .models import Company, EndpointDevice, EndpointMetricsHistory, EndpointReport, EndpointStatus, License, LicenseDeviceRecord
+
+
+MAC = "02:33:44:55:66:01"
+DEVICE_TOKEN = "d" * 43
+LEGACY_TOKEN = "compatibility-fixture"
+ENROLLMENT_TOKEN = "bootstrap-fixture"
+
+
+@override_settings(
+    HEARTBEAT_API_KEY=LEGACY_TOKEN,
+    WINDOWS_ENROLLMENT_KEY=ENROLLMENT_TOKEN,
+    B2_BUCKET="lab-audits",
+    B2_ENDPOINT="https://b2.lab.invalid",
+    B2_REGION="lab",
+    B2_APPLICATION_KEY_ID="fixture-id",
+    B2_APPLICATION_KEY="fixture-secret",
+)
+class ReadinessWorkflowTests(TestCase):
+    def setUp(self):
+        users = get_user_model().objects
+        owner = users.create_user(username="lab-owner")
+        other = users.create_user(username="lab-other")
+        self.company = Company.objects.create(name="Lab fleet", email="fleet@example.invalid", admin_user=owner)
+        Company.objects.create(name="Other fleet", email="other@example.invalid", admin_user=other)
+        self.owner = {"HTTP_AUTHORIZATION": f"Token {Token.objects.create(user=owner).key}", "HTTP_X_ACCOUNT_TYPE": "company"}
+        self.outsider = {"HTTP_AUTHORIZATION": f"Token {Token.objects.create(user=other).key}", "HTTP_X_ACCOUNT_TYPE": "company"}
+        self.device = EndpointDevice.objects.create(hostname="LAB-01", mac_address=MAC, company=self.company)
+        self.status = EndpointStatus.objects.create(endpoint_device=self.device, hostname="LAB-01", mac_address=MAC,
+                                                    os="Windows", agent_version="1.4", last_seen=now())
+        self.license = License.objects.create(company=self.company, expires_at=now() + timedelta(days=7), device_limit=4)
+        self.activation = LicenseDeviceRecord.objects.create(
+            license=self.license, endpoint=self.status, endpoint_device=self.device, mac_address=MAC,
+        )
+        self.agent = {"HTTP_AUTHORIZATION": f"Bearer {DEVICE_TOKEN}", "HTTP_X_ENDPOINT_MAC": MAC,
+                      "HTTP_X_AGENT_VERSION": "2.1.0"}
+
+    def post(self, route, body, headers):
+        return self.client.post(route, body, content_type="application/json", **headers)
+
+    def enroll(self, token=DEVICE_TOKEN):
+        return self.post("/api/agent/windows/enroll/", {
+            "hostname": "LAB-01", "mac_address": MAC, "existing_install": True,
+            "license_key": self.license.license_key, "device_token": token,
+        }, {"HTTP_AUTHORIZATION": f"Bearer {ENROLLMENT_TOKEN}"})
+
+    @override_settings(REPORT_STORAGE="local", B2_IMPORT_ENABLED=False, B2_APPLICATION_KEY_ID="", B2_APPLICATION_KEY="")
+    def test_manual_refresh_in_local_mode_does_not_attempt_b2(self):
+        with patch("dashboard.api_views.call_command") as importer:
+            response = self.post("/api/dashboard/fetch-latest/", {}, self.owner)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], "skipped")
+        importer.assert_not_called()
+
+    @override_settings(REPORT_STORAGE="local", B2_IMPORT_ENABLED=False)
+    def test_manual_refresh_still_imports_when_b2_credentials_are_configured(self):
+        with patch("dashboard.api_views.call_command") as importer:
+            response = self.post("/api/dashboard/fetch-latest/", {}, self.owner)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], "ok")
+        self.assertEqual(importer.call_args.args, ("fetch_b2_reports",))
+
+    def test_backend_only_production_holds_enrollment_and_packages_even_with_existing_pin(self):
+        self.assertEqual(self.enroll().status_code, 200)
+        for pin in ("", "A" * 40):
+            with self.subTest(signing_pin_configured=bool(pin)), override_settings(
+                ENDPOINT_SENTINEL_PRODUCTION=True, WINDOWS_PACKAGE_SIGNER_THUMBPRINT=pin,
+            ):
+                manifest = self.client.get("/api/agent/manifest/", **self.agent)
+                self.assertEqual(manifest.status_code, 200)
+                self.assertIsNone(manifest.json()["windows_package"])
+                self.assertIn("linux", manifest.json()["scripts"])
+                self.assertEqual(self.client.get(
+                    "/api/agent/windows/package/windows-agent.ps1", **self.agent,
+                ).status_code, 503)
+                self.assertEqual(self.enroll().status_code, 503)
+                self.assertEqual(self.post("/api/agent/windows/confirm/", {}, self.agent).status_code, 503)
+                self.assertEqual(self.heartbeat(modern=True).status_code, 200)
+                self.assertEqual(self.heartbeat().status_code, 200)
+        self.assertEqual(LicenseDeviceRecord.objects.get().pk, self.activation.pk)
+
+    def heartbeat(self, modern=False):
+        body = {"hostname": "LAB-01", "mac_address": MAC, "os": "Windows", "agent_version": "1.4"}
+        if modern:
+            body.update(agent_version="2.1.0", collection_type="heartbeat", timestamp=now().isoformat(), cpu_percent=0)
+        return self.post("/api/heartbeat/", body, self.agent if modern else {"HTTP_AUTHORIZATION": f"Bearer {LEGACY_TOKEN}"})
+
+    def test_lost_enrollment_and_confirmation_responses_are_retryable(self):
+        self.assertEqual(self.enroll().status_code, 200)
+        self.assertEqual(self.enroll().status_code, 200)
+        self.assertEqual(self.heartbeat(modern=True).status_code, 200)
+        self.assertEqual(self.heartbeat().status_code, 200)
+        self.assertEqual(self.heartbeat(modern=True).status_code, 200)
+        for _ in range(2):
+            self.assertEqual(self.post("/api/agent/windows/confirm/", {}, self.agent).status_code, 200)
+        self.assertEqual(self.heartbeat().status_code, 401)
+        self.assertEqual(LicenseDeviceRecord.objects.get().pk, self.activation.pk)
+
+    def test_recovery_is_account_scoped_and_preserves_records(self):
+        self.assertEqual(self.enroll().status_code, 200)
+        self.assertEqual(self.heartbeat(modern=True).status_code, 200)
+        self.assertEqual(self.post("/api/agent/windows/confirm/", {}, self.agent).status_code, 200)
+        path = f"/api/devices/{self.device.pk}/windows-auth/recover/"
+        self.assertEqual(self.post(path, {"action": "rotate", "confirm_mac": MAC}, self.outsider).status_code, 404)
+        self.assertEqual(self.post(path, {"action": "rotate", "confirm_mac": "invalid"}, self.owner).status_code, 400)
+        self.assertEqual(self.post(path, {"action": "rotate", "confirm_mac": MAC}, self.owner).status_code, 200)
+        self.assertEqual(self.heartbeat().status_code, 401)
+        self.assertEqual(self.heartbeat(modern=True).status_code, 401)
+        self.assertEqual(self.enroll("e" * 43).status_code, 200)
+        self.assertEqual(self.post(path, {"action": "restore_legacy", "confirm_mac": MAC}, self.owner).status_code, 200)
+        self.assertEqual(self.heartbeat().status_code, 200)
+        self.assertEqual(LogEntry.objects.filter(object_id=str(self.device.pk)).count(), 2)
+        self.assertEqual(LicenseDeviceRecord.objects.get().pk, self.activation.pk)
+
+    def test_legacy_payloads_still_report_for_three_platforms(self):
+        headers = {"HTTP_AUTHORIZATION": f"Bearer {LEGACY_TOKEN}"}
+        for index, family in enumerate(("Windows", "Linux", "macOS"), start=2):
+            mac = f"02:33:44:55:66:{index:02x}"
+            body = {"hostname": f"LAB-{index}", "mac_address": mac, "os": family, "agent_version": "1.4"}
+            alias = ["/api/heartbeat/", "/api/agent/heartbeat", "/api/agent/heartbeat/"][index - 2]
+            self.assertEqual(self.post(alias, body, headers).status_code, 200)
+            self.assertEqual(self.post("/api/agent/health-monitoring/", {
+                **body, "cpu_percent": 0, "installed_apps": [{"name": "Fixture"}],
+            }, headers).status_code, 200)
+            endpoint = EndpointStatus.objects.get(mac_address=mac.upper())
+            self.assertEqual(endpoint.cpu_percent, 0)
+            self.assertEqual(endpoint.installed_apps, [{"name": "Fixture"}])
+
+    def test_package_download_rejects_legacy_and_unknown_names(self):
+        path = "/api/agent/windows/package/windows-agent.ps1"
+        self.assertEqual(self.client.get(path).status_code, 401)
+        self.assertEqual(self.client.get(path, HTTP_AUTHORIZATION=f"Bearer {LEGACY_TOKEN}").status_code, 401)
+        self.assertEqual(self.enroll().status_code, 200)
+        result = self.client.get(path, **self.agent)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result["Cache-Control"], "no-store")
+        self.assertIn(b"CmdletBinding", b"".join(result.streaming_content))
+        self.assertEqual(self.client.get("/api/agent/windows/package/unlisted.ps1", **self.agent).status_code, 404)
+        with patch("dashboard.windows_package.verified_catalog", side_effect=PackageIntegrityError):
+            self.assertEqual(self.client.get(path, **self.agent).status_code, 503)
+
+    @override_settings(B2_IMPORT_ENABLED=True, METRICS_RETENTION_DAYS=0)
+    def test_mock_audit_release_flow_is_idempotent_and_account_scoped(self):
+        self.assertEqual(self.enroll().status_code, 200)
+        audit_id = "a" * 32
+        content = b"<html><title>Windows Security Audit Report</title><body>Windows 11</body></html>"
+        destination = f"Windows/LAB-01/LAB-01-{self.device.pk}-{audit_id}.html"
+        metadata = {"endpoint-mac": MAC, "audit-id": audit_id}
+        with override_settings(ENDPOINT_SENTINEL_PRODUCTION=True), patch("dashboard.services.b2.boto3.client") as make_client:
+            service = make_client.return_value
+            service.generate_presigned_url.return_value = "https://b2.lab.invalid/upload"
+            service.get_paginator.return_value.paginate.return_value = [{"Versions": [
+                {"Key": destination, "VersionId": "stored-version", "IsLatest": True,
+                 "LastModified": now(), "Size": len(content)},
+            ]}]
+            service.get_object.side_effect = lambda **kw: {
+                "Metadata": metadata, "Body": MagicMock(wraps=BytesIO(content)),
+                "ContentType": "text/html",
+            }
+            signed = self.post("/api/agent/windows/audit-upload/", {"size": len(content), "audit_id": audit_id}, self.agent)
+            self.assertEqual(signed.status_code, 200, signed.content)
+            self.assertEqual(service.generate_presigned_url.call_args.kwargs["Params"]["Key"], destination)
+            self.assertEqual(service.generate_presigned_url.call_args.kwargs["Params"]["Bucket"], "lab-audits")
+            for _ in range(2):
+                call_command("start_scheduler", once=True, stdout=StringIO())
+            report = EndpointReport.objects.get()
+            self.assertEqual(report.endpoint_device_id, self.device.pk)
+            self.assertEqual(report.s3_object_key, destination)
+            path = f"/api/dashboard/machine/{report.pk}/download/"
+            self.assertEqual(self.client.get(path, **self.outsider).status_code, 404)
+            service.get_object.side_effect = None
+            service.get_object.return_value = {
+                "Body": MagicMock(iter_chunks=lambda **kw: iter([content])), "ContentType": "text/html",
+            }
+            downloaded = self.client.get(path, **self.owner)
+            self.assertEqual(downloaded.status_code, 200)
+            self.assertEqual(b"".join(downloaded.streaming_content), content)
+            for call in make_client.call_args_list:
+                self.assertEqual(call.kwargs["endpoint_url"], "https://b2.lab.invalid")
+                self.assertEqual(call.kwargs["region_name"], "lab")
+
+    @override_settings(METRICS_RETENTION_DAYS=7, METRICS_CLEANUP_BATCH_SIZE=1)
+    def test_retention_only_removes_one_metrics_batch_and_preview_is_read_only(self):
+        stamp = now()
+        EndpointMetricsHistory.objects.bulk_create([
+            EndpointMetricsHistory(endpoint=self.status, timestamp=stamp - timedelta(days=8)),
+            EndpointMetricsHistory(endpoint=self.status, timestamp=stamp - timedelta(days=9)),
+            EndpointMetricsHistory(endpoint=self.status, timestamp=stamp),
+        ])
+        report = EndpointReport.objects.create(endpoint_device=self.device, hostname="LAB-01", report_date=stamp)
+        call_command("cleanup_metrics_history", stdout=StringIO())
+        self.assertEqual(EndpointMetricsHistory.objects.count(), 3)
+        call_command("cleanup_metrics_history", apply=True, stdout=StringIO())
+        self.assertEqual(EndpointMetricsHistory.objects.count(), 2)
+        self.assertTrue(EndpointMetricsHistory.objects.filter(timestamp=stamp).exists())
+        self.assertTrue(EndpointReport.objects.filter(pk=report.pk).exists())
+        self.assertTrue(LicenseDeviceRecord.objects.filter(pk=self.activation.pk).exists())
+
+    def test_history_and_report_poll_queries_do_not_increase_per_endpoint(self):
+        def counts():
+            result = []
+            for path in ("/api/endpoints/status/", "/api/endpoints/health-history/?limit=1",
+                         "/api/endpoints/health-history/?interval=3600"):
+                with CaptureQueriesContext(connection) as captured:
+                    response = self.client.get(path, **self.owner)
+                    self.assertEqual(response.status_code, 200, response.content)
+                result.append(len(captured))
+            return result
+        def create_samples(endpoint):
+            EndpointMetricsHistory.objects.create(endpoint=endpoint, timestamp=now(), cpu_percent=0)
+            EndpointReport.objects.create(endpoint_device=endpoint.endpoint_device, hostname=endpoint.hostname,
+                                          mac_address=endpoint.mac_address, report_date=now())
+        create_samples(self.status)
+        baseline = counts()
+        for number in range(2, 6):
+            mac = f"02:33:44:55:66:{number:02X}"
+            device = EndpointDevice.objects.create(hostname=f"LAB-{number}", mac_address=mac, company=self.company)
+            endpoint = EndpointStatus.objects.create(endpoint_device=device, hostname=device.hostname, mac_address=mac,
+                                                     last_seen=now(), os="Windows")
+            create_samples(endpoint)
+        self.assertEqual(counts(), baseline)
+
+    def test_verify_runtime_reports_missing_schema_without_writing(self):
+        with patch("dashboard.management.commands.verify_runtime.MigrationRecorder.has_table", return_value=False):
+            with self.assertRaisesMessage(CommandError, "migration history is missing"):
+                call_command("verify_runtime", stdout=StringIO())
+        call_command("verify_runtime", stdout=StringIO())
+        self.assertEqual(self.client.get("/health/ready").status_code, 200)
+
+    @override_settings(AGENT_PUBLIC_ORIGIN="https://sentinel.lab.invalid:8443")
+    def test_container_readiness_hits_loopback_with_configured_host(self):
+        with patch("dashboard.management.commands.verify_runtime.build_opener") as build:
+            opener = build.return_value
+            response = opener.open.return_value.__enter__.return_value
+            response.status = 200
+            call_command("verify_runtime", http=True, stdout=StringIO())
+            request = opener.open.call_args.args[0]
+            self.assertEqual(request.full_url, "http://127.0.0.1:8001/health/ready")
+            self.assertEqual(request.get_header("Host"), "sentinel.lab.invalid:8443")
+            self.assertEqual(build.call_args.args[0].proxies, {})
+            response.status = 503
+            with self.assertRaisesMessage(CommandError, "did not return HTTP 200"):
+                call_command("verify_runtime", http=True, stdout=StringIO())
+
+    @skipUnless(connection.vendor == "postgresql", "PostgreSQL-only release procedure")
+    def test_release_migrator_rejects_wrong_database_and_accepts_current_schema(self):
+        with self.assertRaisesMessage(CommandError, "Database identity differs"):
+            call_command("migrate_release", expected_database="never-this-test-database", apply=True)
+        message = StringIO()
+        call_command("migrate_release", expected_database=connection.settings_dict["NAME"], stdout=message)
+        self.assertIn("already applied", message.getvalue())
+
+
+@skipUnless(connection.vendor == "postgresql", "PostgreSQL-only release procedure")
+class TelemetryMigrationTests(TransactionTestCase):
+    def test_upgrade_preserves_existing_records(self):
+        previous = ("dashboard", "0025_add_installed_apps")
+        target = ("dashboard", "0026_endpoint_telemetry")
+        freshness = ("dashboard", "0027_endpoint_measurement_freshness")
+        executor = MigrationExecutor(connection)
+        self.addCleanup(lambda: MigrationExecutor(connection).migrate([freshness]))
+        executor.migrate([previous])
+        old_apps = executor.loader.project_state([previous]).apps
+
+        def old_model(name):
+            return old_apps.get_model("dashboard", name)
+
+        company = old_model("Company").objects.create(name="Migration fixture", email="migration@example.invalid")
+        device = old_model("EndpointDevice").objects.create(company_id=company.pk, hostname="LAB-MIGRATION", mac_address=MAC)
+        endpoint = old_model("EndpointStatus").objects.create(
+            endpoint_device_id=device.pk, hostname=device.hostname, mac_address=MAC,
+            os="Windows", last_seen=now(), installed_apps=[{"name": "Fixture"}],
+        )
+        license = old_model("License").objects.create(
+            company_id=company.pk, device_limit=1, license_key="migration-fixture",
+            expires_at=now() + timedelta(days=5),
+        )
+        activation = old_model("LicenseDeviceRecord").objects.create(
+            license_id=license.pk, endpoint_id=endpoint.pk, endpoint_device_id=device.pk, mac_address=MAC,
+        )
+        report = old_model("EndpointReport").objects.create(
+            endpoint_device_id=device.pk, hostname=device.hostname, mac_address=MAC,
+            os_type="windows", report_date=now(), raw_data={"synthetic": True},
+        )
+        metric = old_model("EndpointMetricsHistory").objects.create(
+            endpoint_id=endpoint.pk, endpoint_device_id=device.pk, timestamp=now(), cpu_percent=0,
+        )
+        records = (company, device, endpoint, license, activation, report, metric)
+        snapshots = {
+            (type(record).__name__, record.pk): type(record).objects.filter(pk=record.pk).values().get()
+            for record in records
+        }
+
+        database = connection.settings_dict["NAME"]
+        call_command("migrate_release", expected_database=database, stdout=StringIO())
+        self.assertNotIn(target, MigrationExecutor(connection).loader.applied_migrations)
+        call_command("migrate_release", expected_database=database, apply=True, stdout=StringIO())
+        executor = MigrationExecutor(connection)
+        self.assertIn(target, executor.loader.applied_migrations)
+        self.assertNotIn(freshness, executor.loader.applied_migrations)
+        call_command("migrate_release", expected_database=database, release="0027", stdout=StringIO())
+        self.assertNotIn(freshness, MigrationExecutor(connection).loader.applied_migrations)
+        call_command("migrate_release", expected_database=database, release="0027", apply=True, stdout=StringIO())
+        executor = MigrationExecutor(connection)
+        self.assertIn(freshness, executor.loader.applied_migrations)
+        migrated_apps = executor.loader.project_state().apps
+        for (name, pk), before in snapshots.items():
+            migrated = migrated_apps.get_model("dashboard", name)
+            after = migrated.objects.filter(pk=pk).values(*before).get()
+            self.assertEqual(after, before, name)
+        call_command("verify_runtime", stdout=StringIO())

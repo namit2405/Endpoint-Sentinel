@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+source_dir=$(cd -- "$(dirname -- "$0")" && pwd)
+scratch=$(mktemp -d)
+trap 'rm -f -- "$scratch/docker" "$scratch/flock" "$scratch/runner" "$scratch/.env" "$scratch/compose.yml" "$scratch/calls" "$scratch/.application-release.lock" "$scratch/.previous-app-image" "$scratch/.previous-app-image.tmp"; rmdir -- "$scratch"' EXIT
+
+# This copy targets the scratch directory and only invokes the fake Docker CLI.
+sed 's|^dir=/data/endpoint-sentinel/deployment$|dir=$MOCK_DEPLOY_DIR|' "$source_dir/deploy-app.sh" > "$scratch/runner"
+touch "$scratch/.env" "$scratch/compose.yml"
+export MOCK_DEPLOY_DIR="$scratch"
+export MOCK_REPO=ghcr.io/namit2405/endpoint-sentinel
+printf -v digest 'a%.0s' {1..64}
+export MOCK_PREVIOUS="$MOCK_REPO@sha256:$digest"
+printf -v digest 'b%.0s' {1..64}
+export MOCK_TARGET="$MOCK_REPO@sha256:$digest"
+export PATH="$scratch:$PATH"
+
+cat > "$scratch/flock" <<'SHIM'
+#!/usr/bin/env bash
+test "${MOCK_LOCKED:-0}" = 0
+SHIM
+
+cat > "$scratch/docker" <<'SHIM'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s %s\n' "${ENDPOINT_IMAGE:-none}" "$*" >> "$MOCK_DEPLOY_DIR/calls"
+case "$1 $2" in
+  'inspect --format')
+    case "$3" in
+      *com.docker.compose.project*) echo deployment ;;
+      *com.docker.compose.service*) echo endpoint-sentinel ;;
+      '{{.State.Running}}') echo true ;;
+      '{{.Image}}') echo 'sha256:0123456789abcdef' ;;
+      *'{{json .Mounts}}'*) echo 'unchanged database id, mount and network' ;;
+      *) exit 91 ;;
+    esac
+    ;;
+  'network inspect'|'tag sha256:0123456789abcdef') ;;
+  'image inspect') echo "$MOCK_PREVIOUS" ;;
+  'compose --project-directory')
+    case "$8 $9" in
+      'config --services')
+        echo endpoint-sentinel
+        if [[ "${MOCK_EXTRA_SERVICE:-0}" == 1 ]]; then echo endpoint-postgres; fi
+        ;;
+      'config --format')
+        cat <<'JSON'
+{"services":{"endpoint-sentinel":{"container_name":"endpoint-sentinel","environment":{"DB_HOST":"endpoint-postgres","DB_NAME":"endpoint_sentinel","DB_PORT":"5432"},"ports":[{"published":"8001","target":8001,"host_ip":"127.0.0.1"}],"volumes":[{"type":"volume","source":"endpoint_reports","target":"/app/Backend/Reports"},{"type":"volume","source":"endpoint_static","target":"/app/Backend/staticfiles"}],"networks":{"endpoint-network":{}}}},"networks":{"endpoint-network":{"external":true,"name":"deployment_endpoint-network"}}}
+JSON
+        ;;
+      'pull endpoint-sentinel') ;;
+      'run --rm')
+        if [[ "${!#}" == --help && "${MOCK_NO_ROLLBACK_PROBE:-0}" == 0 ]]; then
+            echo 'usage: verify_runtime [--http]'
+        fi
+        ;;
+      'up -d')
+        [[ "$*" == *'--no-deps --no-build --pull never --wait'* && "${!#}" == endpoint-sentinel ]]
+        [[ "${MOCK_FAIL_CANDIDATE:-0}" == 0 || "$ENDPOINT_IMAGE" == "$MOCK_PREVIOUS" ]]
+        ;;
+      *) exit 92 ;;
+    esac
+    ;;
+  *) exit 93 ;;
+esac
+SHIM
+chmod +x "$scratch/docker" "$scratch/flock"
+
+python3() { command "${DEPLOY_FIXTURE_PYTHON:-python3}" "$@"; }
+export -f python3
+
+bash "$scratch/runner" deploy "$MOCK_TARGET"
+[[ "$(cat "$scratch/.previous-app-image")" == "$MOCK_PREVIOUS" ]]
+grep -Fq "$MOCK_TARGET compose" "$scratch/calls"
+
+: > "$scratch/calls"
+if MOCK_LOCKED=1 bash "$scratch/runner" deploy "$MOCK_TARGET"; then exit 1; fi
+[[ ! -s "$scratch/calls" ]]
+
+if MOCK_EXTRA_SERVICE=1 bash "$scratch/runner" deploy "$MOCK_TARGET"; then exit 1; fi
+if grep -Eq ' (up|run|pull) ' "$scratch/calls"; then exit 1; fi
+
+: > "$scratch/calls"
+if MOCK_NO_ROLLBACK_PROBE=1 bash "$scratch/runner" deploy "$MOCK_TARGET"; then exit 1; fi
+if grep -Eq ' (up|pull) ' "$scratch/calls"; then exit 1; fi
+
+: > "$scratch/calls"
+if MOCK_FAIL_CANDIDATE=1 bash "$scratch/runner" deploy "$MOCK_TARGET"; then exit 1; fi
+grep -Eq "^$MOCK_TARGET compose .* up -d " "$scratch/calls"
+grep -Eq "^$MOCK_PREVIOUS compose .* up -d " "$scratch/calls"
+
+bash "$scratch/runner" rollback "$MOCK_PREVIOUS"
+echo 'Application-only deployment, lock, database exclusion and readiness rollback verified with mocked Docker'

@@ -18,7 +18,7 @@ describe("App shell and navigation", () => {
   it("navigates between all primary pages via the sidebar", async () => {
     const { navigateTo } = renderApp();
 
-    await navigateTo("Live Status");
+    await navigateTo("Current Status");
     expect(
       screen.getAllByRole("heading", { name: "Live Status" }).length,
     ).toBeGreaterThan(0);
@@ -38,7 +38,7 @@ describe("App shell and navigation", () => {
       screen.getAllByRole("heading", { name: "Global Search" }).length,
     ).toBeGreaterThan(0);
 
-    await navigateTo("Overview");
+    await navigateTo("Dashboard");
     expect(
       screen.getAllByRole("heading", { name: "Overview" }).length,
     ).toBeGreaterThan(0);

@@ -36,7 +36,7 @@ WatchGuard Cloud APIs:
   GET  /api/watchguard/devices/      — endpoint devices from WatchGuard Cloud
 """
 from django.urls import path
-from . import views, api_views, auth_api, licensing_api, views_realtime_monitoring, watchguard_api, views_health_monitoring
+from . import agent_enrollment, windows_package, views, api_views, auth_api, licensing_api, views_realtime_monitoring, watchguard_api, views_health_monitoring
 
 app_name = "dashboard"
 
@@ -62,6 +62,11 @@ urlpatterns = [
     path("api/licenses/status/",               licensing_api.license_status,          name="api_license_status"),
 
     # ── Agent APIs ─────────────────────────────────────────────────────────
+    path("api/agent/windows/package/<str:name>", windows_package.windows_package_file, name="api_windows_package"),
+    path("api/agent/windows/audit-upload/", windows_package.windows_audit_upload, name="api_windows_audit_upload"),
+    path("api/agent/windows/confirm/", agent_enrollment.confirm_windows, name="api_windows_confirm"),
+    path("api/devices/<uuid:device_id>/windows-auth/recover/", agent_enrollment.recover_windows, name="api_windows_recover"),
+    path("api/agent/windows/enroll/", agent_enrollment.enroll_windows, name="api_windows_enroll"),
     path("api/heartbeat/",                     views.heartbeat,                       name="api_heartbeat"),
     path("api/agent/heartbeat",                views.heartbeat,                       name="api_agent_heartbeat_compat"),
     path("api/agent/heartbeat/",               views.heartbeat,                       name="api_agent_heartbeat_compat_slash"),

@@ -32,6 +32,6 @@ RUN chmod +x /usr/local/bin/endpoint-sentinel-entrypoint \
 
 EXPOSE 8001 5174
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
-    CMD python -c "import socket; socket.create_connection(('127.0.0.1', 5174), 3).close()"
+    CMD ["python", "manage.py", "verify_runtime", "--http"]
 
 ENTRYPOINT ["/usr/local/bin/endpoint-sentinel-entrypoint"]

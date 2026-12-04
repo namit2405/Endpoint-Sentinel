@@ -13,6 +13,7 @@ import json
 from django.test import TestCase, Client
 from django.contrib.auth.models import User
 from django.utils.timezone import now
+from rest_framework.authtoken.models import Token
 from datetime import timedelta
 
 from .models import EndpointDevice, EndpointReport, EndpointStatus, EndpointCommand, PowerActionLog
@@ -128,8 +129,7 @@ class BrowserPowerAPITests(TestCase):
                          "/api/endpoints/PC01/power/shutdown/",
                          "/api/endpoints/PC01/power/restart/"]:
             response = self.client.post(endpoint)
-            self.assertEqual(response.status_code, 302)
-            self.assertIn("/accounts/login", response.url)
+            self.assertEqual(response.status_code, 401)
 
 
 # ── Backward Compatibility Tests ──────────────────────────────────────────
@@ -276,7 +276,10 @@ class PresenceCommandQueueTests(TestCase):
             password="testpass123"
         )
         self.client = Client()
-        self.client.login(username="admin", password="testpass123")
+        self.user.is_superuser = True
+        self.user.save(update_fields=["is_superuser"])
+        token = Token.objects.create(user=self.user)
+        self.client.defaults["HTTP_AUTHORIZATION"] = f"Token {token.key}"
         
         self.online_ep = EndpointStatus.objects.create(
             hostname="ONLINE",
@@ -461,7 +464,7 @@ class S3EventProcessingTests(TestCase):
     def test_wrong_bucket_rejected(self):
         """Events from wrong bucket are skipped."""
         wrong_bucket = "wrong-bucket"
-        correct_bucket = settings.AWS_REPORTS_BUCKET
+        correct_bucket = "isolated-test-bucket"
         
         self.assertNotEqual(wrong_bucket, correct_bucket)
 

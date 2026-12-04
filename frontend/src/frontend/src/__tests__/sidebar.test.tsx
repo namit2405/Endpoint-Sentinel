@@ -10,7 +10,7 @@ describe("Sidebar collapse behavior", () => {
     expect(sidebar).not.toBeNull();
     expect(sidebar).toHaveAttribute("data-state", "expanded");
     expect(nav).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Overview" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Dashboard" })).toBeInTheDocument();
   });
 
   it("collapses the sidebar when the trigger is clicked", async () => {

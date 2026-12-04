@@ -1,32 +1,18 @@
 import "@testing-library/jest-dom/vitest";
-import { beforeEach, vi } from "vitest";
-import {
-  mockIdentity,
-  resetAuthState,
-  setAuthState,
-  useInternetIdentityMock,
-} from "./authMock";
+import { afterEach, beforeEach, vi } from "vitest";
+import { labFetch, seedSession } from "./authMock";
 
-// The real @caffeineai/core-infrastructure package fails to resolve in the
-// jsdom test environment (its dist/index.js imports a ./config module that is
-// not present), and App.tsx's auth gate depends on useInternetIdentity. Mock
-// the package so tests can drive authentication state through setAuthState.
-vi.mock("@caffeineai/core-infrastructure", () => ({
-  InternetIdentityProvider: ({
-    children,
-  }: {
-    children: React.ReactNode;
-  }) => children,
-  useInternetIdentity: useInternetIdentityMock,
-}));
+vi.mock("@/components/ui/select", () => import("./selectMock"));
 
-// Default to an authenticated session so the existing dashboard tests keep
-// rendering the dashboard. Auth-flow tests override this explicitly.
 beforeEach(() => {
-  resetAuthState();
-  setAuthState({ identity: mockIdentity(), isAuthenticated: true });
+  window.history.replaceState({}, "", "/");
   window.localStorage.clear();
+  seedSession();
+  labFetch.mockClear();
+  vi.stubGlobal("fetch", labFetch);
 });
+
+afterEach(() => vi.unstubAllGlobals());
 
 // jsdom does not implement ResizeObserver, which the shadcn Sidebar and
 // Recharts ResponsiveContainer rely on. Provide a minimal no-op stub so the

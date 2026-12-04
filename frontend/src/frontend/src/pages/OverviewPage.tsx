@@ -60,12 +60,14 @@ const OS_COLORS: Record<OS, string> = {
   Windows: "oklch(var(--chart-1))",
   Linux: "oklch(var(--chart-2))",
   macOS: "oklch(var(--chart-3))",
+  Unknown: "oklch(var(--muted-foreground))",
 };
 
 const OS_ICONS: Record<OS, string> = {
   Windows: "Win",
   Linux: "Lin",
   macOS: "mac",
+  Unknown: "?",
 };
 
 function KpiCard({

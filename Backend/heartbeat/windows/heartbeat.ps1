@@ -263,7 +263,7 @@ try {
                                 if ((Get-Item $T -ErrorAction SilentlyContinue).Length -gt 0) {
                                     Move-Item -Path $T -Destination $D -Force
                                 } else { $UpdateOk = $false; $UpdateMsg += " Empty: $K." }
-                            } catch { $UpdateOk = $false; $UpdateMsg += " Fail $K: $_" }
+                            } catch { $UpdateOk = $false; $UpdateMsg += " Fail ${K}: $_" }
                         }
                     }
                     Remove-Item -Path $TempDir -Recurse -Force -ErrorAction SilentlyContinue

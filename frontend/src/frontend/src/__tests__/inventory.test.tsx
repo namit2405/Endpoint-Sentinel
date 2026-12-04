@@ -1,8 +1,24 @@
 import { renderApp } from "@/test/renderApp";
-import { fireEvent, screen, within } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 describe("Inventory page", () => {
+  it("shows a local audit storage notice and keeps the inventory available", async () => {
+    const message = "Audit storage is local. Showing the reports already available.";
+    const fetchLatest = vi.spyOn(apiClient, "fetchLatestReports")
+      .mockResolvedValue({ status: "skipped", message });
+    try {
+      const { navigateTo, user } = renderApp();
+      await navigateTo("Inventory");
+      await user.click(screen.getByRole("button", { name: "Fetch latest" }));
+      expect(await screen.findByText(message)).toBeInTheDocument();
+      expect(await screen.findByText("srv-web-01")).toBeInTheDocument();
+      expect(fetchLatest).toHaveBeenCalledOnce();
+    } finally {
+      fetchLatest.mockRestore();
+    }
+  });
+
   it("renders the catalog table with seeded endpoint details", async () => {
     const { navigateTo } = renderApp();
     await navigateTo("Inventory");
@@ -76,15 +92,10 @@ describe("Inventory page", () => {
 
     await user.click(screen.getByRole("button", { name: /Advanced filters/ }));
 
-    // Firewall filter select appears once expanded. Radix Select opens on
-    // pointer down, so dispatch pointer events before clicking the option.
     const firewallSelect = screen.getByRole("combobox", {
       name: /Firewall/,
     });
-    fireEvent.pointerDown(firewallSelect);
-    fireEvent.pointerUp(firewallSelect);
-    fireEvent.click(firewallSelect);
-    fireEvent.click(screen.getByRole("option", { name: "Disabled" }));
+    await user.selectOptions(firewallSelect, within(firewallSelect).getByRole("option", { name: "Disabled" }));
 
     // Only endpoints with firewall disabled remain (e.g. srv-backup-04).
     expect(screen.getByText("srv-backup-04")).toBeInTheDocument();
@@ -116,3 +127,4 @@ describe("Inventory page", () => {
     clickSpy.mockRestore();
   }, 30000);
 });
+import { apiClient } from "@/lib/api-client";
