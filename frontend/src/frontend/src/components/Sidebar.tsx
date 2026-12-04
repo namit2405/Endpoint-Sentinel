@@ -19,8 +19,8 @@ export interface NavItem {
 }
 
 export const NAV_ITEMS: NavItem[] = [
-  { label: "Overview", to: "/", icon: LayoutDashboard },
-  { label: "Live Status", to: "/live", icon: Activity },
+  { label: "Dashboard", to: "/", icon: LayoutDashboard },
+  { label: "Current Status", to: "/live", icon: Activity },
   {
     label: "Live Monitoring",
     to: "/dashboard/live-monitoring",
@@ -30,7 +30,7 @@ export const NAV_ITEMS: NavItem[] = [
   { label: "Power Management", to: "/power", icon: Power },
   { label: "Compare", to: "/compare", icon: MonitorCheck },
   { label: "Search", to: "/search", icon: Search },
-  { label: "WatchGuard", to: "/watchguard", icon: ShieldAlert },
+  { label: "WatchGuard Endpoint", to: "/watchguard", icon: ShieldAlert },
 ];
 
 export function Sidebar() {
