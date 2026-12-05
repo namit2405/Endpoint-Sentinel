@@ -563,6 +563,28 @@ export default function EndpointDetailPage() {
           </div>
         </SectionCard>
 
+        {endpoint.os === "Windows" && (
+          <SectionCard title="User sessions" description="Console and Remote Desktop sessions" icon={<Network className="size-4" aria-hidden="true" />}>
+            {endpoint.user_sessions == null ? (
+              <p className="text-sm text-muted-foreground">
+                {(endpoint.metric_states?.user_sessions ?? endpoint.metrics_state) === "stale" ? "Session data is stale." : "Session data unavailable."}
+              </p>
+            ) : endpoint.user_sessions.length ? (
+              <ul className="divide-y divide-border">
+                {endpoint.user_sessions.map((session) => (
+                  <li key={session.id} className="flex justify-between gap-4 py-2.5 text-sm">
+                    <span>{session.username}</span>
+                    <span className="text-muted-foreground">
+                      {session.type === "rdp" ? "RDP" : session.type === "console" ? "Console" : "Unknown type"}
+                      {" · "}{session.state === "active" ? "Active" : session.state === "disconnected" ? "Disconnected" : "Other"}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : <p className="text-sm text-muted-foreground">No signed-in users.</p>}
+          </SectionCard>
+        )}
+
         {/* Network */}
         <SectionCard
           icon={<Network className="size-4" aria-hidden="true" />}
@@ -572,15 +594,20 @@ export default function EndpointDetailPage() {
         >
           <dl className="divide-y divide-border">
             <StatRow label="IP address" value={endpoint.ip_address} mono />
-            <StatRow label="MAC address" value={endpoint.mac_address} mono />
+            <StatRow label="Registered MAC" value={endpoint.mac_address} mono />
+            {endpoint.network?.interface && <StatRow label="Reporting interface" value={endpoint.network.interface} />}
+            {endpoint.network?.local_mac && <StatRow label="Interface MAC" value={endpoint.network.local_mac} mono />}
+            {endpoint.network?.link_speed_bps != null && (
+              <StatRow label="Link speed" value={new Intl.NumberFormat().format(endpoint.network.link_speed_bps / 1_000_000) + " Mbps"} />
+            )}
             <StatRow label="Last seen" value={timeAgo(endpoint.last_seen)} />
             <StatRow
               label="Device uptime"
-              value={endpoint.uptime_seconds == null ? "Unavailable" : formatUptime(endpoint.uptime_seconds * 1000)}
+              value={endpoint.uptime_seconds == null ? ((endpoint.metric_states?.uptime_seconds ?? endpoint.metrics_state) === "stale" ? "Stale" : "Unavailable") : formatUptime(endpoint.uptime_seconds * 1000)}
             />
             <StatRow
               label="Connection uptime"
-              value={formatUptime(endpoint.connection_uptime)}
+              value={endpoint.connection_uptime ? formatUptime(endpoint.connection_uptime * 1000) : "Unavailable"}
             />
             {endpoint.device_type === "vm" && (
               <div className="flex items-center justify-between gap-4 py-2.5">
@@ -642,7 +669,7 @@ export default function EndpointDetailPage() {
             data-ocid="endpoint_detail.running_apps"
           >
             <p className="mb-3 text-xs text-muted-foreground">
-              Showing {filteredProcs.length} processes · {endpoint.process_count ?? 0} total · Updated {timeAgo(endpoint.last_health_check)} ago
+              Showing {filteredProcs.length} processes · {endpoint.process_count ?? "Unavailable"} total{endpoint.last_health_check != null && " · Updated " + timeAgo(endpoint.last_health_check)}
             </p>
             {procs.length === 0 ? (
               <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-border bg-background/60 px-4 py-10 text-center">
@@ -693,9 +720,9 @@ export default function EndpointDetailPage() {
                     <tbody>
                       {visibleProcs.map((proc) => {
                         const cpuColor =
-                          proc.cpu_percent > 50
+                          (proc.cpu_percent ?? -1) > 50
                             ? 'text-destructive'
-                            : proc.cpu_percent > 20
+                            : (proc.cpu_percent ?? -1) > 20
                               ? 'text-warning'
                               : 'text-success';
                         return (
@@ -713,7 +740,7 @@ export default function EndpointDetailPage() {
                               )}
                             </td>
                             <td className="py-2 font-mono text-xs text-muted-foreground">{proc.pid}</td>
-                            <td className={`py-2 text-xs font-medium ${cpuColor}`}>{proc.cpu_percent}%</td>
+                            <td className={`py-2 text-xs font-medium ${cpuColor}`}>{formatPercent(proc.cpu_percent)}</td>
                             <td className="py-2 text-xs text-foreground">{proc.memory_mb} MB</td>
                           </tr>
                         );
@@ -807,7 +834,7 @@ export default function EndpointDetailPage() {
                   </div>
                 ) : (
                   <Badge className={cn("rounded-full text-xs", endpoint.firewall_active ? "bg-success/15 text-success" : "bg-destructive/15 text-destructive")}>
-                    {endpoint.firewall_active ? "Enabled" : "Disabled"}
+                    {endpoint.firewall_active == null ? "Unavailable" : endpoint.firewall_active ? "Enabled" : "Disabled"}
                   </Badge>
                 )}
               </div>
@@ -832,7 +859,7 @@ export default function EndpointDetailPage() {
                   </div>
                 ) : (
                   <Badge className={cn("rounded-full text-xs", endpoint.antivirus_active ? "bg-success/15 text-success" : "bg-destructive/15 text-destructive")}>
-                    {endpoint.antivirus_active ? "Enabled" : "Disabled"}
+                    {endpoint.antivirus_active == null ? "Unavailable" : endpoint.antivirus_active ? "Enabled" : "Disabled"}
                   </Badge>
                 )}
               </div>
@@ -1235,14 +1262,22 @@ export default function EndpointDetailPage() {
                     className="flex-1 rounded-md border border-border bg-background/60 px-3 py-1.5 text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
                   />
                   <Badge className="shrink-0 rounded-full bg-muted text-muted-foreground">
-                    {allSoftware.length} installed
+                    {endpoint.last_inventory_check != null || allSoftware.length > 0
+                      ? allSoftware.length + " installed"
+                      : "Inventory unavailable"}
                   </Badge>
                 </div>
+                {endpoint.last_inventory_check != null && (
+                  <p className="mb-3 text-xs text-muted-foreground">
+                    Last inventory {timeAgo(endpoint.last_inventory_check)}
+                    {Date.now() - endpoint.last_inventory_check > 6 * 60 * 60 * 1000 + 10 * 60 * 1000 && " · Stale"}
+                  </p>
+                )}
                 {filteredApps.length === 0 ? (
                   <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-border bg-background/60 px-4 py-10 text-center">
                     <Package className="size-8 text-muted-foreground" aria-hidden="true" />
                     <p className="mt-2 text-sm font-medium text-foreground">
-                      {appSearch ? `No results for "${appSearch}"` : 'No application data yet — health monitor will update within 2 minutes'}
+                      {appSearch ? `No results for "${appSearch}"` : (endpoint.last_inventory_check != null ? "No installed applications reported." : "Waiting for the first software inventory.")}
                     </p>
                   </div>
                 ) : (
@@ -1254,6 +1289,7 @@ export default function EndpointDetailPage() {
                             <th className="pb-2 text-left font-medium text-muted-foreground">Application Name</th>
                             <th className="pb-2 text-left font-medium text-muted-foreground">Version</th>
                             <th className="pb-2 text-left font-medium text-muted-foreground">Publisher</th>
+                            <th className="pb-2 text-left font-medium text-muted-foreground">Scope</th>
                             <th className="pb-2 text-left font-medium text-muted-foreground">Status</th>
                           </tr>
                         </thead>
@@ -1263,6 +1299,9 @@ export default function EndpointDetailPage() {
                               <td className="py-2 text-xs text-foreground">{sw.name}</td>
                               <td className="py-2 font-mono text-xs text-muted-foreground">{sw.version ?? ""}</td>
                               <td className="py-2 text-xs text-muted-foreground">{sw.publisher ?? ""}</td>
+                              <td className="py-2 text-xs text-muted-foreground">
+                                {sw.scope === "machine" ? "Machine" : sw.scope === "user" ? "Per user" : sw.scope === "package" ? "Packaged" : "Unavailable"}
+                              </td>
                               <td className="py-2">
                                 {isAppRunning(sw) ? (
                                   <Badge className="rounded-full text-xs bg-success/15 text-success">Running</Badge>

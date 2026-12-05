@@ -11,7 +11,7 @@ import {
 
 export interface MetricsChartProps {
   title: string;
-  data: Array<Record<string, string | number>>;
+  data: Array<Record<string, string | number | null>>;
   endpoints: string[];
   colorPalette?: string[];
 }

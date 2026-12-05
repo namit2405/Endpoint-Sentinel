@@ -11,11 +11,12 @@ describe("Compare remove endpoint", () => {
       screen.getByRole("button", { name: "Add endpoints to compare" }),
     );
     await user.click(
-      screen.getByRole("checkbox", { name: "Compare srv-web-01" }),
+      await screen.findByRole("checkbox", { name: "Compare srv-web-01" }),
     );
     await user.click(
-      screen.getByRole("checkbox", { name: "Compare srv-backup-04" }),
+      await screen.findByRole("checkbox", { name: "Compare srv-backup-04" }),
     );
+    await user.keyboard("{Escape}");
 
     // Removing one endpoint leaves fewer than two, so the empty state returns.
     await user.click(

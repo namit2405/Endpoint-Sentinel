@@ -67,8 +67,9 @@ AUDIT_HOUR="08:00"
 #
 # Database values target the self-hosted PostgreSQL server. The DB password
 # is supplied via --db-password <password>, the DB_PASSWORD environment
-# variable, or an interactive prompt — never hardcoded here. B2 values are
-# written to /etc/default/endpoint-heartbeat protected root:root mode 600.
+# variable, or an interactive prompt. Supply B2 credentials through the
+# environment or the private installer prompts. They are written to
+# /etc/default/endpoint-heartbeat protected root:root mode 600.
 # =============================================================================
 
 DB_HOST="47.21.197.149"
@@ -82,9 +83,9 @@ if [ "${1:-}" = "--db-password" ] && [ -n "${2:-}" ]; then
 fi
 DB_PASSWORD="${DB_PASSWORD:-}"
 
-B2_APPLICATION_KEY_ID=005b92fde5a0e0c0000000001
-B2_APPLICATION_KEY=K0057HU2vqAx/t2RQwJIFevGes8JYjg
-B2_BUCKET="Endpoint-Dashboard"
+B2_APPLICATION_KEY_ID="${B2_APPLICATION_KEY_ID:-}"
+B2_APPLICATION_KEY="${B2_APPLICATION_KEY:-}"
+B2_BUCKET="${B2_BUCKET:-Endpoint-Dashboard}"
 
 # =============================================================================
 # ROOT CHECK
@@ -394,7 +395,7 @@ prompt_for_license_key() {
 # Otherwise they are requested securely at installation time.
 # =============================================================================
 
-validate_embedded_credentials() {
+validate_configured_credentials() {
     echo
     echo "=================================================="
     echo " Storage / Database Configuration"
@@ -408,12 +409,20 @@ validate_embedded_credentials() {
         read -r -s -p "Enter database password for user '$DB_USER': " DB_PASSWORD
         echo
     fi
+    if [ -z "$B2_APPLICATION_KEY_ID" ] && [ -t 0 ]; then
+        read -r -s -p "Enter B2 application key ID: " B2_APPLICATION_KEY_ID
+        echo
+    fi
+    if [ -z "$B2_APPLICATION_KEY" ] && [ -t 0 ]; then
+        read -r -s -p "Enter B2 application key: " B2_APPLICATION_KEY
+        echo
+    fi
 
     [ -n "$DB_HOST" ] || die "Database host cannot be empty."
     [ -n "$DB_USER" ] || die "Database user cannot be empty."
     [ -n "$DB_PASSWORD" ] || die "DB password required (--db-password <password>, DB_PASSWORD env var, or interactive prompt)."
-    [ -n "$B2_APPLICATION_KEY_ID" ] || die "B2 key ID cannot be empty."
-    [ -n "$B2_APPLICATION_KEY" ] || die "B2 application key cannot be empty."
+    [ -n "$B2_APPLICATION_KEY_ID" ] || die "Supply B2_APPLICATION_KEY_ID through the environment or installer prompt."
+    [ -n "$B2_APPLICATION_KEY" ] || die "Supply B2_APPLICATION_KEY through the environment or installer prompt."
 
     log "Credentials validated successfully."
 }
@@ -1279,7 +1288,7 @@ EOF
 detect_platform
 install_os_dependencies
 validate_source_files
-validate_embedded_credentials
+validate_configured_credentials
 install_python_dependencies
 prompt_for_license_key
 

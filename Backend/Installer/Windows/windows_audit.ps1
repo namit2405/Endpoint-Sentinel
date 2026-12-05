@@ -29,7 +29,7 @@ Write-Host "=================================================="
 # loaded into environment variables for this process.
 
 $ConfigFile = "C:\ProgramData\EndpointAgent\endpoint-heartbeat.env"
-if (Test-Path $ConfigFile) {
+if ($env:ENDPOINT_MANAGED_AUDIT -ne '1' -and (Test-Path $ConfigFile)) {
     Get-Content $ConfigFile | ForEach-Object {
         if ($_ -match '^\s*#' -or $_ -match '^\s*$') { return }
         $kv = $_ -split '=', 2
@@ -42,7 +42,9 @@ if (Test-Path $ConfigFile) {
 }
 
 New-Item -ItemType Directory -Path "C:\ProgramData\EndpointAgent\Logs" -Force | Out-Null
-Start-Transcript -Path "C:\ProgramData\EndpointAgent\Logs\audit.log" -Append | Out-Null
+if ($env:ENDPOINT_MANAGED_AUDIT -ne '1') {
+    Start-Transcript -Path "C:\ProgramData\EndpointAgent\Logs\audit.log" -Append | Out-Null
+}
 
 # ============================================================
 # Report Configuration
@@ -70,8 +72,22 @@ $CsvDir = Join-Path $ReportDir "${HostnameVal}_CSV"
 # -------------------------------
 Write-Host "Cleaning previous report for $HostnameVal ..."
 
-Remove-Item -Path $ReportFile -Force -ErrorAction SilentlyContinue
-Remove-Item -Path $CsvDir -Recurse -Force -ErrorAction SilentlyContinue
+$reportRoot = (Resolve-Path -LiteralPath $ReportDir -ErrorAction Stop).ProviderPath.TrimEnd('\')
+foreach ($candidate in @($ReportFile, $CsvDir)) {
+    $full = [IO.Path]::GetFullPath($candidate)
+    if ([IO.Path]::GetDirectoryName($full) -ne $reportRoot) { throw "Unexpected report path" }
+    if ((Test-Path -LiteralPath $full) -and
+        ((Get-Item -LiteralPath $full -Force -ErrorAction Stop).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Audit output path cannot be a reparse point"
+    }
+}
+if (Test-Path -LiteralPath $ReportFile) { Remove-Item -LiteralPath $ReportFile -Force -ErrorAction Stop }
+if (Test-Path -LiteralPath $CsvDir) {
+    if (@(Get-ChildItem -LiteralPath $CsvDir -Recurse -Force -Attributes ReparsePoint -ErrorAction Stop).Count) {
+        throw "Audit CSV directory contains a reparse point"
+    }
+    Remove-Item -LiteralPath $CsvDir -Recurse -Force -ErrorAction Stop
+}
 New-Item -ItemType Directory -Path $CsvDir -Force | Out-Null
 
 # -------------------------------
@@ -866,7 +882,7 @@ $($H.Smb1)
 </html>
 "@
 
-$Html | Out-File -FilePath $ReportFile -Encoding UTF8
+$Html | Out-File -FilePath $ReportFile -Encoding UTF8 -ErrorAction Stop
 
 Write-Host ""
 Write-Host "=================================================="
@@ -898,6 +914,9 @@ Write-Host ""
 # ============================================================
 # UPLOAD HTML REPORT TO FILEBASE S3-COMPATIBLE STORAGE (via b2 CLI)
 # ============================================================
+
+# The managed runner uploads the locally generated report over the device API.
+if ($env:ENDPOINT_MANAGED_AUDIT -eq '1') { exit 0 }
 
 # Get MAC address for linking to EndpointStatus
 $MacAddress = (Get-NetAdapter -Physical -ErrorAction SilentlyContinue |
@@ -968,3 +987,5 @@ Write-Host "B2 Cloud   : $(if ($UploadSuccess) { '* Success' } else { 'x Failed'
 Write-Host ""
 Write-Host "=================================================="
 Write-Host ""
+
+if (-not $UploadSuccess) { exit 1 }

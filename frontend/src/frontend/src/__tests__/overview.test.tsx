@@ -37,7 +37,7 @@ describe("Overview page", () => {
     await user.click(screen.getByRole("link", { name: /Online Endpoints/ }));
 
     expect(
-      await screen.findByRole("heading", { name: "Live Status" }),
+      await screen.findByRole("heading", { name: "Live Status", level: 1 }),
     ).toBeInTheDocument();
   });
 
@@ -48,7 +48,7 @@ describe("Overview page", () => {
     await user.click(screen.getByRole("link", { name: /Healthy Endpoints/ }));
 
     expect(
-      await screen.findByRole("heading", { name: "Machine Inventory" }),
+      await screen.findByRole("heading", { name: "Machine Inventory", level: 1 }),
     ).toBeInTheDocument();
   });
 
@@ -78,18 +78,16 @@ describe("Overview page", () => {
     expect(screen.getByText("macOS")).toBeInTheDocument();
   });
 
-  it("renders quick alerts from critical/high findings in the seeded data", async () => {
+  it("renders quick alerts from real health and utilization fields", async () => {
     const { user } = renderApp();
 
     expect(await screen.findByText("Quick Alerts")).toBeInTheDocument();
-    // Critical findings from the seeded fleet (multiple hosts share the title).
-    expect(screen.getAllByText("Firewall disabled").length).toBeGreaterThan(0);
     // A high-severity finding.
-    expect(screen.getByText("24 pending security updates")).toBeInTheDocument();
+    expect(screen.getByText(/High memory usage on srv-k8s-09 \(92%\)/)).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: /Firewall disabled/ }));
+    await user.click(screen.getByRole("button", { name: /srv-backup-04 is CRITICAL/ }));
     expect(
-      screen.getByRole("dialog", { name: /Firewall disabled/ }),
+      screen.getByRole("dialog", { name: /srv-backup-04 is CRITICAL/ }),
     ).toBeInTheDocument();
     expect(screen.getByText("Severity")).toBeInTheDocument();
     expect(screen.getByText("Endpoint")).toBeInTheDocument();

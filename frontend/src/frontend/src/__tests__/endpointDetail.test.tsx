@@ -1,6 +1,7 @@
 import { renderApp } from "@/test/renderApp";
-import { screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { labFetch } from "@/test/authMock";
+import { screen, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 
 async function openDetail(hostname: string) {
   const { user, navigateTo } = renderApp();
@@ -36,14 +37,35 @@ describe("Endpoint Detail page", () => {
     expect(screen.getByText("41%")).toBeInTheDocument(); // disk usage
   });
 
+  it("downloads the scoped audit report using the current session", async () => {
+    let filename = "";
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      filename = this.download;
+    });
+    try {
+      const { user } = await openDetail("srv-web-01");
+      await user.click(screen.getByRole("button", { name: "Audit report download" }));
+      await waitFor(() => expect(click).toHaveBeenCalled());
+      expect(filename).toBe("srv-web-01-audit-report.html");
+      const request = labFetch.mock.calls.find(([url]) =>
+        String(url).endsWith("/api/dashboard/machine/1/download/"),
+      );
+      const headers = new Headers(request?.[1]?.headers);
+      expect(headers.get("Authorization")).toBe("Token isolated-fixture-token");
+      expect(headers.get("X-Account-Type")).toBe("company");
+    } finally {
+      click.mockRestore();
+    }
+  });
+
   it("renders explicit security control statuses", async () => {
     // srv-backup-04 has firewall disabled.
     await openDetail("srv-backup-04");
 
     expect(screen.getByText("Security Controls")).toBeInTheDocument();
-    expect(screen.getByText("Firewall")).toBeInTheDocument();
+    expect(screen.getAllByText("Firewall")).toHaveLength(2);
     expect(screen.getByText("Encryption")).toBeInTheDocument();
-    expect(screen.getByText("Antivirus")).toBeInTheDocument();
+    expect(screen.getAllByText("Antivirus").length).toBeGreaterThan(0);
     expect(screen.getByText("Secure Boot")).toBeInTheDocument();
     expect(screen.getByText("TPM")).toBeInTheDocument();
     expect(screen.queryByText("SSH enabled")).not.toBeInTheDocument();
@@ -83,7 +105,7 @@ describe("Endpoint Detail page", () => {
 
     expect(screen.getByText("Network")).toBeInTheDocument();
     expect(screen.getByText("IP address")).toBeInTheDocument();
-    expect(screen.getByText("MAC address")).toBeInTheDocument();
+    expect(screen.getByText("Registered MAC")).toBeInTheDocument();
     expect(screen.getByText("Connection uptime")).toBeInTheDocument();
 
     expect(screen.getByText("Related Reports")).toBeInTheDocument();

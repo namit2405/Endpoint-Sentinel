@@ -1,11 +1,11 @@
 import { renderApp } from "@/test/renderApp";
-import { fireEvent, screen } from "@testing-library/react";
+import { screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 describe("Live Status pagination", () => {
   it("renders pagination controls and the endpoint count", async () => {
     const { navigateTo } = renderApp();
-    await navigateTo("Live Status");
+    await navigateTo("Current Status");
 
     // All 20 seeded endpoints fit on one page at the default page size.
     expect(screen.getByText(/of 20 endpoints/)).toBeInTheDocument();
@@ -17,14 +17,13 @@ describe("Live Status pagination", () => {
 
   it("changes the rows-per-page selector", async () => {
     const { user, navigateTo } = renderApp();
-    await navigateTo("Live Status");
+    await navigateTo("Current Status");
 
-    await user.click(screen.getByRole("combobox", { name: "Rows per page" }));
-    await user.click(await screen.findByRole("option", { name: "50" }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Rows per page" }), "50");
 
     // The page-size selector reflects the new value.
     expect(
       screen.getByRole("combobox", { name: "Rows per page" }),
-    ).toHaveTextContent("50");
+    ).toHaveValue("50");
   }, 30000);
 });

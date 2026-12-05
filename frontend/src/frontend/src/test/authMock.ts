@@ -1,102 +1,105 @@
-import { useSyncExternalStore } from "react";
+import { setStoredAuth, type AccountType } from "@/lib/auth";
 import { vi } from "vitest";
 
-/**
- * Controllable mock for `@caffeineai/core-infrastructure`'s
- * `useInternetIdentity` hook and `InternetIdentityProvider`.
- *
- * The real package fails to resolve in the jsdom test environment (its
- * dist/index.js imports a ./config module that is not present), and App.tsx's
- * auth gate depends on useInternetIdentity. Tests drive authentication state
- * through `setAuthState`, which notifies subscribers via `useSyncExternalStore`
- * so components re-render automatically when the mock state changes.
- *
- * `setup.ts` registers the `vi.mock` and resets the store to an authenticated
- * default before each test so the existing dashboard tests keep rendering the
- * dashboard.
- */
-
-export interface MockPrincipal {
-  toString(): string;
+export function seedSession(account: AccountType = "company") {
+  setStoredAuth({
+    id: "1", username: "lab-user", email: "lab@example.invalid",
+    accountType: account, accountName: account === "company" ? "Lab Company" : "Lab Individual",
+    createdAt: "2026-01-01T00:00:00Z",
+  }, "isolated-fixture-token");
 }
 
-export interface MockIdentity {
-  getPrincipal(): MockPrincipal;
+export function fleetFixture() {
+  const names = [
+    "srv-web-01", "srv-db-02", "srv-backup-04", "ws-fin-01", "ws-fin-02",
+    "ws-legacy-03", "mb-design-01", "srv-k8s-09", "srv-staging-11",
+    ...Array.from({ length: 11 }, (_, index) => "node-lab-" + (20 + index)),
+  ];
+  const now = Date.now();
+  return names.map((hostname, index) => {
+    const offline = index === 5 || index >= 17;
+    const delayed = index === 1 || index === 8;
+    const firewall = ![2, 4, 5].includes(index);
+    const os = index === 6 ? "macOS" : [2, 3, 4, 5].includes(index) ? "Windows" : "Linux";
+    const age = offline ? 3_600_000 : delayed ? 90_000 : 20_000;
+    const findings = index === 2 ? [
+      { key: "firewall", label: "Firewall disabled", points: 88 },
+      { key: "updates", label: "31 pending security updates", points: 76 },
+    ] : index === 1 ? [{ key: "updates", label: "24 pending security updates", points: 14 }] : [];
+    return {
+      hostname, os,
+      mac_address: "00:1A:2B:3C:4D:" + (index + 1).toString(16).toUpperCase().padStart(2, "0"),
+      ip_address: "10.0.1." + (index + 11), last_seen: new Date(now - age).toISOString(),
+      last_health_check: new Date(now - 20_000).toISOString(),
+      connection_started_at: new Date(now - 3_600_000).toISOString(),
+      cpu_percent: index === 5 ? 0 : 20 + index, memory_percent: index === 7 ? 92 : 41 + index,
+      disk_percent: 41 + index, uptime_seconds: 4242, wol_enabled: index === 3,
+      health_score: index === 5 ? 20 : index === 2 ? 36 : 84,
+      health_status: index === 5 || index === 2 ? "critical" : [1, 4].includes(index) ? "warning" : "healthy",
+      firewall_active: firewall, antivirus_active: true,
+      audit: {
+        report_id: index + 1, report_date: "2026-01-01T10:00:00Z",
+        s3_object_key: "Linux/" + hostname + "/audit.html",
+        cpu: "8 cores", cpu_model: "Intel Xeon E5-2680 v4", ram: "32 GB", architecture: "x86_64",
+        disk_percent: 41 + index, firewall_enabled: firewall, antivirus_installed: true,
+        encryption_enabled: true, secure_boot_enabled: true, tpm_present: true, pass_max_days: 90,
+        pending_updates: ({ 1: 24, 2: 31, 5: 42 } as Record<number, number>)[index] ?? 0,
+        risk_score: index === 5 ? 97 : index === 2 ? 88 : index === 4 ? 55 : index === 8 ? 3 : 15 + index,
+        risk_level: [2, 5, 7].includes(index) ? "high" : index === 4 ? "warning" : "low",
+        risk_findings: findings,
+        history: [{
+          report_id: index + 1,
+          report_date: "2026-01-01T10:00:00Z",
+          s3_object_key: "Linux/" + hostname + "/audit.html",
+        }],
+      },
+    };
+  });
 }
 
-export interface AuthState {
-  identity: MockIdentity | null;
-  isAuthenticated: boolean;
-  isInitializing: boolean;
-  isLoggingIn: boolean;
-  isLoginError: boolean;
-  loginError: Error | null;
-  login: ReturnType<typeof vi.fn>;
-  clear: ReturnType<typeof vi.fn>;
-}
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
-export const DEFAULT_PRINCIPAL = "test-principal-aaaaa";
-
-export const login = vi.fn();
-export const clear = vi.fn();
-
-let state: AuthState = {
-  identity: null,
-  isAuthenticated: false,
-  isInitializing: false,
-  isLoggingIn: false,
-  isLoginError: false,
-  loginError: null,
-  login,
-  clear,
-};
-
-const listeners = new Set<() => void>();
-
-function emitChange() {
-  for (const listener of listeners) {
-    listener();
+export const labFetch = vi.fn(async (input: RequestInfo | URL, options?: RequestInit) => {
+  const path = new URL(String(input), "http://localhost").pathname;
+  const headers = new Headers(options?.headers);
+  if (path === "/api/auth/login/" && options?.method === "POST") {
+    const data = JSON.parse(String(options.body));
+    if (data.username !== "lab-user" || data.password !== "fixture-password"
+      || !["company", "individual"].includes(data.account_type)) {
+      return json({ error: "Invalid credentials" }, 401);
+    }
+    return json({
+      user_id: 1, username: "lab-user", email: "lab@example.invalid",
+      account_type: data.account_type, token: "isolated-fixture-token",
+      account_name: data.account_type === "company" ? "Lab Company" : "Lab Individual",
+    });
   }
-}
-
-export function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
-
-export function getSnapshot(): AuthState {
-  return state;
-}
-
-export function setAuthState(overrides: Partial<AuthState>) {
-  state = { ...state, ...overrides };
-  emitChange();
-}
-
-export function resetAuthState() {
-  state = {
-    identity: null,
-    isAuthenticated: false,
-    isInitializing: false,
-    isLoggingIn: false,
-    isLoginError: false,
-    loginError: null,
-    login,
-    clear,
-  };
-  emitChange();
-}
-
-export function mockIdentity(
-  principal: string = DEFAULT_PRINCIPAL,
-): MockIdentity {
-  return {
-    getPrincipal: () => ({ toString: () => principal }),
-  };
-}
-
-export function useInternetIdentityMock() {
-  return useSyncExternalStore(subscribe, getSnapshot);
-}
+  if (headers.get("Authorization") !== "Token isolated-fixture-token") return json({}, 401);
+  if (path === "/api/auth/logout/") return json({ status: "ok" });
+  const account = headers.get("X-Account-Type");
+  const visible = account === "company" ? fleetFixture() : account === "individual" ? fleetFixture().slice(0, 1) : [];
+  if (path === "/api/endpoints/status/") return json({ endpoints: visible });
+  if (path === "/api/endpoints/health-history/") {
+    return json({ endpoints: visible.map((endpoint) => ({
+      hostname: endpoint.hostname,
+      mac_address: endpoint.mac_address,
+      history: [{
+        timestamp: endpoint.last_health_check,
+        cpu_percent: endpoint.cpu_percent,
+        memory_percent: endpoint.memory_percent,
+        disk_percent: endpoint.disk_percent,
+      }],
+    })) });
+  }
+  if (path === "/api/dashboard/fetch-latest/") return json({ status: "ok" });
+  if (/^\/api\/endpoints\/[^/]+\/power\/(on|shutdown|restart)\/$/.test(path)) {
+    return account === "company" ? json({ success: true, message: "Command queued." }) : json({}, 404);
+  }
+  const download = /^\/api\/dashboard\/machine\/(\d+)\/download\/$/.exec(path);
+  if (download) {
+    const report = visible.find((endpoint) => endpoint.audit.report_id === Number(download[1]));
+    return report ? new Response("<html>Audit report</html>", { headers: { "Content-Type": "text/html" } }) : json({}, 404);
+  }
+  return json({ error: "Unrecognized lab request" }, 404);
+});

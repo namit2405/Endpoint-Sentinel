@@ -13,7 +13,7 @@
 $ErrorActionPreference = "SilentlyContinue"
 New-Item -ItemType Directory -Path "C:\ProgramData\EndpointAgent\Logs" -Force | Out-Null
 try { Stop-Transcript 2>$null } catch {}
-Start-Transcript -Path "C:\ProgramData\EndpointAgent\Logs\health.log" -Force | Out-Null
+Start-Transcript -Path "C:\ProgramData\EndpointAgent\Logs\health.log" -Append | Out-Null
 
 # =============================================================================
 # LOAD CONFIGURATION
@@ -76,24 +76,23 @@ function Collect-And-Send-Health {
 
     # CPU
     $cpuPercent = (Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average
-    if (-not $cpuPercent) { $cpuPercent = 0.0 }
 
     # MEMORY
     $os = Get-CimInstance Win32_OperatingSystem
     $memPercent = if ($os.TotalVisibleMemorySize) {
         [math]::Round((($os.TotalVisibleMemorySize - $os.FreePhysicalMemory) / $os.TotalVisibleMemorySize) * 100, 1)
-    } else { 0.0 }
+    } else { $null }
 
     # DISK (system drive)
     $sysDrive = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$($env:SystemDrive)'"
     $diskPercent = if ($sysDrive.Size) {
         [math]::Round((($sysDrive.Size - $sysDrive.FreeSpace) / $sysDrive.Size) * 100, 1)
-    } else { 0.0 }
+    } else { $null }
 
     # UPTIME
     $uptimeSeconds = if ($os.LastBootUpTime) {
         [math]::Floor(((Get-Date) - $os.LastBootUpTime).TotalSeconds)
-    } else { 0 }
+    } else { $null }
 
     # Collect all running processes - UI handles the app/service split
     $processCount = 0
@@ -295,54 +294,46 @@ function Collect-And-Send-Health {
 
     $fwJson = ConvertTo-ProductJson -products $fwProducts
     $avJson = ConvertTo-ProductJson -products $avProducts
-    $diskJson = ConvertTo-DiskDetailsJson -drives $diskDetails
+    $apiBase = $env:LOCAL_BASE_URL
+    if (-not $apiBase) { $apiBase = "https://47.21.197.149" }
+    $origin = [uri]$apiBase
+    if (-not $origin.IsAbsoluteUri -or $origin.Scheme -ne "https") {
+        throw "A verified HTTPS API URL is required"
+    }
+    $key = $env:HEARTBEAT_API_KEY
+    if (-not $key) { $key = $env:API_KEY }
+    if (-not $key) { throw "HEARTBEAT_API_KEY is required" }
 
-    # Build JSON payload with all health data
-    $FwProductsJson = if ($fwProducts.Count -eq 0) { '[]' } elseif ($fwProducts.Count -eq 1) { '[' + ($fwProducts[0] | ConvertTo-Json -Compress -Depth 3) + ']' } else { $fwProducts | ConvertTo-Json -Compress -Depth 3 }
-    $AvProductsJson = if ($avProducts.Count -eq 0) { '[]' } elseif ($avProducts.Count -eq 1) { '[' + ($avProducts[0] | ConvertTo-Json -Compress -Depth 3) + ']' } else { $avProducts | ConvertTo-Json -Compress -Depth 3 }
-    $DiskDetailsJson = if ($diskDetails.Count -eq 0) { '[]' } elseif ($diskDetails.Count -eq 1) { '[' + ($diskDetails[0] | ConvertTo-Json -Compress -Depth 3) + ']' } else { $diskDetails | ConvertTo-Json -Compress -Depth 3 }
-    $ProcessDetailsJson = if ($topProcesses.Count -eq 0) { '[]' } elseif ($topProcesses.Count -eq 1) { '[' + ($topProcesses[0] | ConvertTo-Json -Compress -Depth 3) + ']' } else { $topProcesses | ConvertTo-Json -Compress -Depth 3 }
-
-    # Write installed apps to temp file - app names contain special chars that break inline JSON interpolation
-    $AppsTempFile = [System.IO.Path]::GetTempFileName() + ".json"
+    $payload = @{
+        hostname = $hostnameValue; mac_address = $macValue; os_type = "windows"; ip_address = $ipValue
+        cpu_percent = $cpuPercent; memory_percent = $memPercent; disk_percent = $diskPercent
+        uptime_seconds = $uptimeSeconds; firewall_active = $firewallActive
+        firewall_products = @($fwProducts); antivirus_products = @($avProducts)
+        disk_details = @($diskDetails); process_count = $processCount; running_apps = @($topProcesses)
+        installed_apps = @($installedApps)
+    }
+    if (-not $ipValue) { $payload.Remove("ip_address") }
+    $request = @{
+        Uri = "$($apiBase.TrimEnd('/'))/api/agent/health-monitoring/"; Method = "POST"
+        Headers = @{Authorization = "Bearer $key"}; ContentType = "application/json; charset=utf-8"
+        Body = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $payload -Depth 10 -Compress))
+        TimeoutSec = 15; MaximumRedirection = 0; ErrorAction = "Stop"
+    }
     try {
-        if ($installedApps.Count -eq 0) { '[]' | Set-Content $AppsTempFile -Encoding UTF8 -NoNewline }
-        elseif ($installedApps.Count -eq 1) { ('[' + ($installedApps[0] | ConvertTo-Json -Compress -Depth 2) + ']') | Set-Content $AppsTempFile -Encoding UTF8 -NoNewline }
-        else { ($installedApps | ConvertTo-Json -Compress -Depth 2) | Set-Content $AppsTempFile -Encoding UTF8 -NoNewline }
-    } catch { '[]' | Set-Content $AppsTempFile -Encoding UTF8 -NoNewline }
-
-    $HealthPayload = "{`"hostname`":`"$hostnameValue`",`"mac_address`":`"$macValue`",`"os_type`":`"windows`",`"ip_address`":`"$ipValue`",`"cpu_percent`":$cpuPercent,`"memory_percent`":$memPercent,`"disk_percent`":$diskPercent,`"uptime_seconds`":$uptimeSeconds,`"firewall_active`":$(if($firewallActive){'true'}else{'false'}),`"firewall_products`":$FwProductsJson,`"antivirus_products`":$AvProductsJson,`"disk_details`":$DiskDetailsJson,`"process_count`":$processCount,`"running_apps`":$ProcessDetailsJson}"
-
-    $ApiBase2 = $env:LOCAL_BASE_URL; if (-not $ApiBase2) { $ApiBase2 = "https://47.21.197.149" }
-    $ApiKey2 = $env:HEARTBEAT_API_KEY; if (-not $ApiKey2) { $ApiKey2 = "a3f9c2e1b8d7" }
-
-    Log-Msg "Sending health to API (CPU: ${cpuPercent}%, MEM: ${memPercent}%, DISK: ${diskPercent}%, UPTIME: ${uptimeSeconds}s, FW: ${firewallActive}, PROCS: ${processCount}, APPS: $($installedApps.Count))"
-
-    try {
-        Invoke-RestMethod -Uri "$ApiBase2/api/agent/health-monitoring/" -Method POST `
-            -Headers @{ Authorization="Bearer $ApiKey2"; "Content-Type"="application/json" } `
-            -Body $HealthPayload -TimeoutSec 20 -ErrorAction Stop | Out-Null
-
-        # Send installed apps in a separate request to avoid JSON interpolation issues
-        if (Test-Path $AppsTempFile) {
-            $AppsPayload = "{`"hostname`":`"$hostnameValue`",`"mac_address`":`"$macValue`",`"os_type`":`"windows`",`"installed_apps`":$(Get-Content $AppsTempFile -Raw -Encoding UTF8)}"
-            Invoke-RestMethod -Uri "$ApiBase2/api/agent/health-monitoring/" -Method POST `
-                -Headers @{ Authorization="Bearer $ApiKey2"; "Content-Type"="application/json" } `
-                -Body $AppsPayload -TimeoutSec 30 -ErrorAction Stop | Out-Null
-            Remove-Item $AppsTempFile -ErrorAction SilentlyContinue
-        }
-
-        Log-Msg "* Health data sent via API"
+        $result = Invoke-RestMethod @request
+        if ($result.status -ne "ok") { throw "Invalid API acknowledgement" }
+        Log-Msg "Health and inventory acknowledged by API"
         return $true
     } catch {
-        Remove-Item $AppsTempFile -ErrorAction SilentlyContinue
-        Log-Msg "x Health API failed: $($_.Exception.Message)"
+        Log-Msg "Health API submission failed ($($_.Exception.GetType().Name))"
         return $false
     }
 }
 
-Log-Msg "* Health monitoring run started"
-if (-not (Collect-And-Send-Health)) {
-    Log-Msg "Health collection failed"
+try {
+    if (-not (Collect-And-Send-Health)) { exit 1 }
+    exit 0
+} catch {
+    Log-Msg "Health task failed ($($_.Exception.GetType().Name))"
+    exit 1
 }
-Log-Msg "* Health monitoring run finished"

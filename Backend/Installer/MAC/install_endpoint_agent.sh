@@ -22,9 +22,9 @@ SUPABASE_HOST="aws-0-ap-southeast-1.pooler.supabase.com"
 SUPABASE_PORT="6543"
 SUPABASE_DB="postgres"
 SUPABASE_USER="postgres.rzydluzduppsbjvczgfc"
-SUPABASE_PASSWORD="Nm@2405#kis"
-B2_APPLICATION_KEY_ID="005b92fde5a0e0c0000000001"
-B2_APPLICATION_KEY="K0057HU2vqAx/t2RQwJIFevGes8JYjg"
+SUPABASE_PASSWORD="${SUPABASE_PASSWORD:-}"
+B2_APPLICATION_KEY_ID="${B2_APPLICATION_KEY_ID:-}"
+B2_APPLICATION_KEY="${B2_APPLICATION_KEY:-}"
 B2_BUCKET="Endpoint-Dashboard"
 
 [ "$(id -u)" -eq 0 ] || { echo "Run with sudo."; exit 1; }

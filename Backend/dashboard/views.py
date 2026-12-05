@@ -18,7 +18,9 @@ import json
 from datetime import timedelta
 
 from django.conf import settings
-from django.db.models import Q
+from django.db import transaction
+from django.db.models import F, Q, Window
+from django.db.models.functions import RowNumber
 from django.http import JsonResponse
 from django.utils.timezone import now
 from django.views.decorators.csrf import csrf_exempt
@@ -26,10 +28,14 @@ from django.views.decorators.http import require_POST, require_http_methods
 from rest_framework.authentication import TokenAuthentication
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
 from rest_framework.permissions import IsAuthenticated
-from rest_framework.permissions import IsAuthenticated
 
 from .models import EndpointDevice, EndpointReport, EndpointStatus, EndpointCommand, PowerActionLog
 from .api_views import _scope_reports, _scope_statuses
+from .agent_telemetry import PRESENCE_EPOCH, device_authorized, ingest, legacy_authorized, object_body, resolve_device
+from .health import current_health, fresh_value
+from .presence import ONLINE_AGE, presence_at
+from .windows_package import request_device, windows_package_enabled, windows_package_manifest
+from .package_catalog import PackageIntegrityError
 from .risk import calculate, DEDUCTIONS
 from .services.power import normalize_mac, send_wol
 
@@ -46,9 +52,7 @@ def _get_client_ip(request):
 
 def _check_api_key(request):
     """Return True if the request carries the correct Bearer token."""
-    auth = request.headers.get("Authorization", "")
-    expected = f"Bearer {settings.HEARTBEAT_API_KEY}"
-    return auth == expected
+    return legacy_authorized(request)
 
 
 # ── Agent Heartbeat API ──────────────────────────────────────────────────────
@@ -56,123 +60,8 @@ def _check_api_key(request):
 @csrf_exempt
 @require_POST
 def heartbeat(request):
-    """
-    POST /api/heartbeat/
-    Headers: Authorization: Bearer <HEARTBEAT_API_KEY>
-    Body (JSON):
-        {
-            "hostname":      "PC01",
-            "os":            "Windows 11 Pro",
-            "ip_address":    "192.168.1.10",
-            "username":      "alice",
-            "agent_version": "1.0",
-            "mac_address":   "AA:BB:CC:DD:EE:FF",
-            "wol_enabled":   true
-        }
-    Creates or updates one EndpointStatus row.  Always returns JSON.
-    """
-    if not _check_api_key(request):
-        return JsonResponse({"error": "Unauthorized"}, status=401)
+    return ingest(request, heartbeat=True, source_ip=_get_client_ip(request))
 
-    try:
-        data = json.loads(request.body)
-    except (json.JSONDecodeError, ValueError):
-        return JsonResponse({"error": "Invalid JSON"}, status=400)
-
-    # Accept the legacy field name while all agents migrate to `os`.
-    if "os" not in data and data.get("os_type"):
-        data["os"] = data["os_type"]
-
-    required = ("hostname", "os", "username", "agent_version")
-    missing = [f for f in required if not data.get(f)]
-    if missing:
-        return JsonResponse({"error": f"Missing fields: {', '.join(missing)}"}, status=400)
-
-    reported_ip = data.get("ip_address", "").strip()
-    source_ip = _get_client_ip(request)
-    ip_address = reported_ip or source_ip
-
-    if not ip_address or ip_address == '0.0.0.0':
-        return JsonResponse({"error": "Could not determine endpoint IP address"}, status=400)
-
-    mac_address = None
-    if data.get("mac_address"):
-        try:
-            mac_address = normalize_mac(data["mac_address"])
-        except ValueError as exc:
-            return JsonResponse({"error": str(exc)}, status=400)
-
-    device_type = data.get("device_type", "physical")
-    if device_type not in ("physical", "vm", "container"):
-        device_type = "physical"
-
-    endpoint_device = None
-    if mac_address:
-        endpoint_device, _ = EndpointDevice.objects.update_or_create(
-            mac_address=mac_address,
-            defaults={
-                "hostname": data["hostname"],
-                "os": data["os"],
-                "ip_address": ip_address,
-                "device_type": device_type,
-            },
-        )
-
-    defaults = {
-        "hostname": data["hostname"],
-        "os": data["os"],
-        "ip_address": ip_address,
-        "username": data["username"],
-        "agent_version": data["agent_version"],
-        "last_seen": now(),
-    }
-
-    if endpoint_device:
-        defaults["endpoint_device"] = endpoint_device
-
-    if mac_address:
-        defaults["mac_address"] = mac_address
-
-    if "wol_enabled" in data and data["wol_enabled"] is not None:
-        defaults["wol_enabled"] = data["wol_enabled"]
-
-    if device_type == "vm":
-        defaults["wol_enabled"] = False
-
-    # Security product lists (optional, sent by newer agent versions)
-    firewall_products = data.get("firewall_products", [])
-    antivirus_products = data.get("antivirus_products", [])
-    if isinstance(firewall_products, str):
-        firewall_products = json.loads(firewall_products)
-    if isinstance(antivirus_products, str):
-        antivirus_products = json.loads(antivirus_products)
-    if firewall_products or antivirus_products:
-        defaults["firewall_products"] = firewall_products
-        defaults["antivirus_products"] = antivirus_products
-    if firewall_products:
-        defaults["firewall_active"] = any(p.get("enabled") for p in firewall_products)
-    if antivirus_products:
-        defaults["antivirus_active"] = any(p.get("enabled") for p in antivirus_products)
-
-    # Running apps and process count (optional, sent by newer agent versions)
-    running_apps = data.get("running_apps")
-    process_count = data.get("process_count")
-    if running_apps is not None:
-        if isinstance(running_apps, str):
-            running_apps = json.loads(running_apps)
-        defaults["running_apps"] = running_apps if isinstance(running_apps, list) else []
-        if process_count is None and running_apps:
-            process_count = len(running_apps)
-    if process_count is not None:
-        defaults["process_count"] = process_count
-
-    lookup = {"mac_address": mac_address} if mac_address else {"hostname": data["hostname"]}
-    EndpointStatus.objects.update_or_create(
-        **lookup,
-        defaults=defaults,
-    )
-
-    return JsonResponse({"status": "ok"})
 
 
 @api_view(["GET"])
@@ -187,20 +76,38 @@ def endpoints_status(request):
     _now = now()
 
     rows = []
-    statuses = _scope_statuses(request, EndpointStatus.objects.all()).select_related(
+    statuses = list(_scope_statuses(request, EndpointStatus.objects.all()).select_related(
         "endpoint_device"
-    ).order_by("hostname")
-    reports = _scope_reports(request, EndpointReport.objects.all()).order_by("-report_date")
+    ).order_by("hostname"))
+    reports = _scope_reports(request, EndpointReport.objects.all()).order_by()
+    by_device, by_mac = {}, {}
+    for field, identities, grouped in (
+        ("endpoint_device_id", {ep.endpoint_device_id for ep in statuses if ep.endpoint_device_id}, by_device),
+        ("mac_address", {ep.mac_address for ep in statuses if ep.mac_address and not ep.endpoint_device_id}, by_mac),
+    ):
+        if not identities:
+            continue
+        ranked = reports.filter(**{f"{field}__in": identities}).annotate(
+            readiness_rank=Window(
+                expression=RowNumber(), partition_by=[F(field)],
+                order_by=[F("report_date").desc(), F("pk").desc()],
+            ),
+        ).filter(readiness_rank__lte=3).order_by(field, "readiness_rank")
+        for report in ranked:
+            grouped.setdefault(getattr(report, field), []).append(report)
     for ep in statuses:
         delta = _now - ep.last_seen
         secs = int(delta.total_seconds())
 
-        if delta <= timedelta(minutes=3):
-            status = "online"
-        elif delta <= timedelta(minutes=5):
-            status = "warning"
-        else:
-            status = "offline"
+        status = presence_at(ep.last_seen, _now)
+        health_score, health_status = current_health(ep, _now)
+        readings = {
+            name: fresh_value(ep, name, _now)
+            for name in ("cpu_percent", "memory_percent", "disk_percent", "uptime_seconds",
+                         "user_sessions", "network", "process_count", "firewall_active",
+                         "antivirus_active", "firewall_products", "antivirus_products",
+                         "disk_details", "running_apps")
+        }
 
         if secs < 60:
             last_seen_str = f"{secs} sec ago"
@@ -211,6 +118,7 @@ def endpoints_status(request):
 
         rows.append({
             "hostname": ep.hostname,
+            "endpoint_device_id": str(ep.endpoint_device_id) if ep.endpoint_device_id else None,
             "mac_address": ep.mac_address or "N/A",
             "status": status,
             "os": ep.os,
@@ -219,33 +127,26 @@ def endpoints_status(request):
             "agent_version": ep.agent_version,
             "last_seen": ep.last_seen.isoformat(),
             "last_seen_display": last_seen_str,
-            "health_score": ep.health_score or 0,
-            "health_status": ep.health_status or "healthy",
-            "cpu_percent": ep.cpu_percent,
-            "memory_percent": ep.memory_percent,
-            "disk_percent": ep.disk_percent,
-            "uptime_seconds": ep.uptime_seconds,
+            "health_score": health_score,
+            "health_status": health_status,
+            **readings,
+            "metric_states": {
+                name: "fresh" if value is not None else "stale" if getattr(ep, name) is not None
+                and ep.last_health_check else "unavailable"
+                for name, value in readings.items()
+            },
             "connection_started_at": ep.connection_started_at.isoformat() if ep.connection_started_at else None,
             "last_health_check": ep.last_health_check.isoformat() if ep.last_health_check else None,
-            "process_count": ep.process_count,
-            "firewall_active": ep.firewall_active,
-            "antivirus_active": ep.antivirus_active,
+            "health_sample_at": ep.health_sample_at.isoformat() if ep.health_sample_at else None,
+            "last_inventory_check": ep.last_inventory_check.isoformat() if ep.last_inventory_check else None,
             "wol_enabled": ep.wol_enabled,
             "device_type": getattr(ep.endpoint_device, "device_type", "physical") if ep.endpoint_device else "physical",
-            "firewall_products": ep.firewall_products if hasattr(ep, 'firewall_products') and ep.firewall_products else [],
-            "antivirus_products": ep.antivirus_products if hasattr(ep, 'antivirus_products') and ep.antivirus_products else [],
-            "disk_details": ep.disk_details if hasattr(ep, 'disk_details') and ep.disk_details else [],
-            "running_apps": ep.running_apps if ep.running_apps else [],
-            "process_count": ep.process_count,
             "installed_apps": ep.installed_apps if ep.installed_apps else [],
         })
 
-        latest_report = reports.filter(
-            endpoint_device=ep.endpoint_device
-        ).order_by("-report_date").first() if ep.endpoint_device_id else reports.filter(
-            mac_address=ep.mac_address
-        ).order_by("-report_date").first()
-        if latest_report:
+        selected = by_device.get(ep.endpoint_device_id, []) if ep.endpoint_device_id else by_mac.get(ep.mac_address, [])
+        if selected:
+            latest_report = selected[0]
             report_data = {
                 field: getattr(latest_report, field)
                 for field in (
@@ -281,11 +182,7 @@ def endpoints_status(request):
                     "report_date": report.report_date.isoformat(),
                     "s3_object_key": report.s3_object_key,
                 }
-                for report in reports.filter(
-                    Q(endpoint_device=ep.endpoint_device)
-                    if ep.endpoint_device_id
-                    else Q(mac_address=ep.mac_address)
-                ).order_by("-report_date")[:3]
+                for report in selected
             ]
             rows[-1]["audit"] = {
                 "report_id": latest_report.id,
@@ -333,106 +230,76 @@ def endpoints_status(request):
 
 # ── Agent Command API ────────────────────────────────────────────────────────
 
-def _verify_agent_owns_endpoint(request, hostname):
-    """
-    Verify that the authenticated agent can access commands for the given hostname.
-    Returns: (bool, str) — (is_authorized, error_reason)
-    """
-    auth = request.headers.get("Authorization", "")
-    if not auth.startswith("Bearer "):
-        return False, "Missing or invalid Authorization header"
-
-    token = auth[7:]
-    if token != settings.HEARTBEAT_API_KEY:
-        return False, "Invalid API key"
-
-    try:
-        endpoint = EndpointStatus.objects.get(hostname=hostname)
-    except EndpointStatus.DoesNotExist:
-        return False, f"Endpoint '{hostname}' not found"
-
-    return True, None
+def _command_endpoint(request, hostname):
+    endpoints = EndpointStatus.objects.select_related("endpoint_device").filter(hostname__iexact=hostname)
+    mac = request.headers.get("X-Endpoint-MAC")
+    if mac:
+        device = resolve_device(normalize_mac(mac))
+        if device is None:
+            return None
+        endpoints = endpoints.filter(endpoint_device=device)
+    matches = list(endpoints[:2])
+    if len(matches) != 1:
+        return None
+    endpoint = matches[0]
+    return endpoint if device_authorized(request, endpoint.endpoint_device) else None
 
 
 @csrf_exempt
 @require_http_methods(["GET"])
 def agent_fetch_commands(request, hostname):
-    """
-    GET /api/agent/commands/<hostname>/
-    Endpoint agent fetches pending commands.
-    """
-    is_authorized, reason = _verify_agent_owns_endpoint(request, hostname)
-    if not is_authorized:
-        return JsonResponse(
-            {"error": "Unauthorized", "reason": reason},
-            status=403
+    try:
+        endpoint = _command_endpoint(request, hostname)
+        if endpoint is None:
+            device = request_device(request)
+            if device and device.hostname.casefold() == hostname.casefold() and not EndpointStatus.objects.filter(
+                endpoint_device=device,
+            ).exists():
+                return JsonResponse({"commands": [], "ready": False})
+    except ValueError:
+        endpoint = None
+    if endpoint is None:
+        return JsonResponse({"error": "Unauthorized"}, status=403)
+    if endpoint.last_seen == PRESENCE_EPOCH:
+        return JsonResponse({"commands": [], "ready": False})
+
+    with transaction.atomic():
+        retryable = Q(command="update_scripts")
+        if endpoint.endpoint_device and endpoint.endpoint_device.agent_enforced_at:
+            retryable = Q()
+        available = Q(status__in=["pending", "delivering"]) | (
+            Q(status="delivered", sent_at__lt=now() - timedelta(minutes=2)) & retryable
         )
-
-    endpoint = EndpointStatus.objects.get(hostname=hostname)
-
-    pending = (
-        EndpointCommand.objects
-        .filter(endpoint=endpoint, status__in=['pending', 'delivering'])
-        .values('id', 'command')
-        .order_by('created_at')
-    )
-
-    for cmd in pending:
-        EndpointCommand.objects.filter(id=cmd['id']).update(
-            status='delivered',
-            sent_at=now()
+        commands = list(
+            EndpointCommand.objects.select_for_update()
+            .filter(available, endpoint=endpoint).order_by("created_at")
+            .values("id", "command")[:20]
         )
-
-    commands = list(pending)
-
-    return JsonResponse({
-        "commands": commands,
-    })
+        EndpointCommand.objects.filter(id__in=[command["id"] for command in commands]).update(
+            status="delivered", sent_at=now(),
+        )
+    return JsonResponse({"commands": commands})
 
 
 @csrf_exempt
 @require_POST
 def agent_report_command_result(request, command_id):
-    """
-    POST /api/agent/commands/<command_id>/result/
-    Endpoint agent reports the result of executing a command.
-    """
-    auth = request.headers.get("Authorization", "")
-    if not auth.startswith("Bearer "):
-        return JsonResponse({"error": "Missing Authorization header"}, status=401)
-
-    token = auth[7:]
-    if token != settings.HEARTBEAT_API_KEY:
-        return JsonResponse({"error": "Invalid API key"}, status=401)
-
+    command = EndpointCommand.objects.select_related("endpoint__endpoint_device").filter(pk=command_id).first()
+    if command is None or not device_authorized(request, command.endpoint.endpoint_device):
+        return JsonResponse({"error": "Unauthorized"}, status=403)
     try:
-        command = EndpointCommand.objects.get(id=command_id)
-    except EndpointCommand.DoesNotExist:
-        return JsonResponse({"error": "Command not found"}, status=404)
-
-    try:
-        data = json.loads(request.body)
-    except (json.JSONDecodeError, ValueError):
-        return JsonResponse({"error": "Invalid JSON"}, status=400)
-
-    result_status = data.get("status", "").lower()
-    result_message = data.get("message", "")
-
-    if result_status not in ["success", "failed"]:
-        return JsonResponse(
-            {"error": "Invalid status; must be 'success' or 'failed'"},
-            status=400
-        )
-
-    command.status = result_status
-    command.result_message = result_message
-    command.completed_at = now()
-    command.save()
-
+        data = object_body(request)
+        status = data.get("status")
+        message = data.get("message", "")
+        if status not in ("success", "failed") or not isinstance(message, str):
+            raise ValueError("Invalid command result")
+    except ValueError as exc:
+        return JsonResponse({"error": str(exc)}, status=400)
+    EndpointCommand.objects.filter(pk=command_id, status="delivered").update(
+        status=status, result_message=message[:2000], completed_at=now(),
+    )
     return JsonResponse({"status": "ok"})
 
-
-# ── Power Management API ─────────────────────────────────────────────────────
 
 @api_view(["POST"])
 @authentication_classes([TokenAuthentication])
@@ -443,8 +310,8 @@ def power_on_wol(request, hostname):
     Trigger Wake-on-LAN for an offline endpoint.
     """
     try:
-        endpoint = EndpointStatus.objects.get(hostname=hostname)
-    except EndpointStatus.DoesNotExist:
+        endpoint = _management_endpoints(request).get(hostname=hostname)
+    except (EndpointStatus.DoesNotExist, EndpointStatus.MultipleObjectsReturned):
         return JsonResponse(
             {"success": False, "message": f"Endpoint '{hostname}' not found"},
             status=404
@@ -520,8 +387,8 @@ def power_shutdown(request, hostname):
     Queue a shutdown command for the endpoint.
     """
     try:
-        endpoint = EndpointStatus.objects.get(hostname=hostname)
-    except EndpointStatus.DoesNotExist:
+        endpoint = _management_endpoints(request).get(hostname=hostname)
+    except (EndpointStatus.DoesNotExist, EndpointStatus.MultipleObjectsReturned):
         return JsonResponse(
             {"success": False, "message": f"Endpoint '{hostname}' not found"},
             status=404
@@ -573,8 +440,8 @@ def power_restart(request, hostname):
     Queue a restart command for the endpoint.
     """
     try:
-        endpoint = EndpointStatus.objects.get(hostname=hostname)
-    except EndpointStatus.DoesNotExist:
+        endpoint = _management_endpoints(request).get(hostname=hostname)
+    except (EndpointStatus.DoesNotExist, EndpointStatus.MultipleObjectsReturned):
         return JsonResponse(
             {"success": False, "message": f"Endpoint '{hostname}' not found"},
             status=404
@@ -626,16 +493,23 @@ def agent_manifest(request):
     Headers: Authorization: Bearer <HEARTBEAT_API_KEY>
     Returns the current agent version and download URLs for each OS/script.
     """
-    if not _check_api_key(request):
+    device = request_device(request)
+    if not _check_api_key(request) and device is None:
         return JsonResponse({"error": "Unauthorized"}, status=401)
 
+    package = None
+    if device is not None and request.headers.get("X-Agent-Version") and windows_package_enabled():
+        try:
+            package = windows_package_manifest()
+        except PackageIntegrityError:
+            return JsonResponse({"error": "Windows release failed integrity validation"}, status=503)
     version = getattr(settings, 'AGENT_CURRENT_VERSION', '1.4')
 
-    # Build absolute base URL so agents get a usable download URL
-    base = request.build_absolute_uri('/')[:-1]
+    base = settings.AGENT_PUBLIC_ORIGIN.rstrip('/')
 
     return JsonResponse({
         "current_version": version,
+        "windows_package": package,
         "scripts": {
             "linux": {
                 "heartbeat": f"{base}/static/agents/heartbeat-agent-linux.sh",
@@ -667,8 +541,8 @@ def update_scripts_action(request, hostname):
     Queue an update_scripts command for one endpoint.
     """
     try:
-        endpoint = EndpointStatus.objects.get(hostname=hostname)
-    except EndpointStatus.DoesNotExist:
+        endpoint = _management_endpoints(request).get(hostname=hostname)
+    except (EndpointStatus.DoesNotExist, EndpointStatus.MultipleObjectsReturned):
         return JsonResponse(
             {"success": False, "message": f"Endpoint '{hostname}' not found"},
             status=404,
@@ -709,8 +583,8 @@ def update_scripts_all(request):
     from django.utils import timezone
     from datetime import timedelta
 
-    cutoff = timezone.now() - timedelta(minutes=5)
-    online_endpoints = EndpointStatus.objects.filter(last_seen__gte=cutoff)
+    cutoff = timezone.now() - ONLINE_AGE
+    online_endpoints = _management_endpoints(request).filter(last_seen__gte=cutoff)
 
     queued = []
     for endpoint in online_endpoints:
@@ -730,4 +604,12 @@ def update_scripts_all(request):
             f"Agents will execute within {settings.COMMAND_POLL_INTERVAL} seconds."
         ),
     })
+
+
+
+def _management_endpoints(request):
+    endpoints = EndpointStatus.objects.filter(Q(endpoint_device__isnull=True) | Q(endpoint_device__is_active=True))
+    if request.user.is_superuser:
+        return endpoints
+    return _scope_statuses(request, endpoints)
 

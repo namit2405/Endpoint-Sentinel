@@ -1,50 +1,53 @@
 #!/bin/bash
-# =============================================================================
-# health-monitor-agent.sh — Endpoint Health Monitor (macOS)
-#
-# Runs periodically via LaunchDaemon.
-# Sends health data directly to LOCAL Django API.
-# =============================================================================
+# Legacy HTTP health monitor for macOS. The installed direct-SQL variant is separate.
 
-SERVER="${LOCAL_BASE_URL:-https://47.21.197.149}/api/endpoints/health-history/"
-API_KEY="${HEARTBEAT_API_KEY:?HEARTBEAT_API_KEY is not set}"
+base=${LOCAL_BASE_URL:-https://47.21.197.149}
+case "$base" in https://*) ;; *) printf '%s\n' 'Health API requires HTTPS' >&2; exit 2;; esac
+key=${HEARTBEAT_API_KEY:-${API_KEY:-}}
+[ -n "$key" ] || { printf '%s\n' 'Health API token is missing' >&2; exit 2; }
 
-HOSTNAME_VAL=$(scutil --get ComputerName 2>/dev/null || hostname)
-IP_VAL=$(ipconfig getifaddr en0 2>/dev/null)
-[ -z "$IP_VAL" ] && IP_VAL=$(ipconfig getifaddr en1 2>/dev/null)
-[ -z "$IP_VAL" ] && IP_VAL="0.0.0.0"
-MAC_VAL=$(ifconfig | grep -m1 "ether" | awk '{print $2}' | tr '[:lower:]' '[:upper:]')
+host=$(scutil --get ComputerName 2>/dev/null || hostname)
+address=$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null)
+mac=$(ifconfig | awk '/ether / {print toupper($2); exit}')
+[ -n "$mac" ] || { printf '%s\n' 'Endpoint MAC is unavailable' >&2; exit 2; }
 
-CPU_PERCENT=$(top -l 1 -s 0 2>/dev/null | awk '/^CPU usage:/ {gsub(/%,/,"",$3); print $3}')
-[ -z "$CPU_PERCENT" ] && CPU_PERCENT="0.0"
+cpu=$(top -l 1 -s 0 2>/dev/null | awk '/^CPU usage:/ {gsub(/%,/,"",$3); print $3}')
+memory=$(vm_stat 2>/dev/null | python3 -c '
+import re, sys
+pages = {name: int(value) for name, value in re.findall(r"Pages ([\w ]+):\s+(\d+)", sys.stdin.read())}
+used = sum(pages.get(name, 0) for name in ("active", "wired down", "occupied by compressor"))
+free = sum(pages.get(name, 0) for name in ("free", "inactive", "speculative"))
+if used + free:
+    print(100 * used / (used + free))
+')
+disk=$(df / 2>/dev/null | awk 'NR == 2 {gsub(/%/,"",$5); print $5}')
+uptime=$(sysctl -n kern.boottime 2>/dev/null | python3 -c '
+import re, sys, time
+boot = re.search(r"sec = (\d+)", sys.stdin.read())
+if boot:
+    print(max(0, int(time.time()) - int(boot.group(1))))
+')
 
-MEM_PERCENT=$(vm_stat 2>/dev/null | python3 -c "
-import sys, re
-lines = sys.stdin.read()
-page = 4096
-vals = {m[0]: int(m[1]) for m in re.findall(r'Pages (\w+):\s+(\d+)', lines)}
-vals.update({m[0]: int(m[1]) for m in re.findall(r'Pages (\w[\w ]+):\s+(\d+)', lines)})
-used = vals.get('active', 0) + vals.get('wired down', 0) + vals.get('occupied by compressor', 0)
-free = vals.get('free', 0) + vals.get('inactive', 0) + vals.get('speculative', 0)
-total = used + free
-print(f'{used/total*100:.1f}' if total > 0 else '0.0')
-" 2>/dev/null || echo "0.0")
+payload=$(python3 - "$host" "$mac" "$address" "$cpu" "$memory" "$disk" "$uptime" <<'PYTHON'
+import json
+import sys
+host, mac, address, cpu, memory, disk, uptime = sys.argv[1:]
+def metric(value, convert):
+    try:
+        return convert(value)
+    except ValueError:
+        return None
+data = {"hostname": host, "mac_address": mac, "os_type": "macos",
+        "cpu_percent": metric(cpu, float), "memory_percent": metric(memory, float),
+        "disk_percent": metric(disk, float), "uptime_seconds": metric(uptime, int)}
+if address:
+    data["ip_address"] = address
+print(json.dumps(data, allow_nan=False))
+PYTHON
+) || exit 1
 
-DISK_PERCENT=$(df / 2>/dev/null | tail -1 | awk '{printf "%.1f", $5}')
-[ -z "$DISK_PERCENT" ] && DISK_PERCENT="0.0"
-
-UPTIME_SECONDS=$(sysctl -n kern.boottime 2>/dev/null | python3 -c "
-import sys, time, re
-m = re.search(r'sec = (\d+)', sys.stdin.read())
-print(int(time.time()) - int(m.group(1)) if m else 0)
-" 2>/dev/null || echo "0")
-
-JSON="{\"mac_address\":\"$MAC_VAL\",\"hostname\":\"$HOSTNAME_VAL\",\"ip_address\":\"$IP_VAL\",\"cpu_percent\":$CPU_PERCENT,\"memory_percent\":$MEM_PERCENT,\"disk_percent\":$DISK_PERCENT,\"uptime_seconds\":$UPTIME_SECONDS}"
-
-curl -s -o /dev/null --max-time 10 \
-    -X POST "$SERVER" \
-    -H "Authorization: Bearer $API_KEY" \
+exec curl --fail --silent --show-error --retry 1 --retry-max-time 25 --max-time 10 \
+    -X POST "${base%/}/api/agent/health-monitoring/" \
+    -H "Authorization: Bearer $key" \
     -H "Content-Type: application/json" \
-    -d "$JSON"
-
-exit 0
+    -d "$payload" -o /dev/null

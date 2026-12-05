@@ -1,4 +1,5 @@
 import { apiClient } from "./api-client";
+import { connectionStatus } from "./format";
 import type {
   DashboardSummary,
   DeviceType,
@@ -18,39 +19,50 @@ export function normalizeOS(value: unknown): OS {
   if (os.includes("windows")) return "Windows";
   if (os.includes("mac") || os.includes("darwin")) return "macOS";
   if (os.includes("linux")) return "Linux";
-  return "Linux";
+  return "Unknown";
 }
 
 /**
  * Fetch all endpoints from the backend.
- * Falls back to empty array if unable to fetch.
+ * Request errors are handled by the endpoint polling hook.
  */
 export async function fetchEndpoints(): Promise<EndpointStatus[]> {
-  try {
-    const response = await apiClient.getEndpointStatus();
-    return response.endpoints.map((ep: any) => ({
+  const response = await apiClient.getEndpointStatus();
+  return response.endpoints.map((ep: any) => {
+    const observedAt = ep.health_sample_at ?? ep.last_health_check;
+    const lastHealth = observedAt ? Date.parse(observedAt) : null;
+    const metricsState = lastHealth === null || !Number.isFinite(lastHealth)
+      ? "unavailable"
+      : Date.now() - lastHealth > 120_000 ? "stale" : "fresh";
+    const fresh = metricsState === "fresh";
+    return {
       hostname: ep.hostname,
       mac_address: ep.mac_address,
-      ip_address: ep.ip_address,
+      ip_address: ep.ip_address ?? "",
       os: normalizeOS(ep.os),
-      cpu_percent: ep.cpu_percent ?? 0,
-      memory_percent: ep.memory_percent ?? 0,
-      disk_percent: ep.disk_percent ?? 0,
-      uptime_seconds: ep.uptime_seconds ?? null,
-      health_score: ep.health_score ?? 100,
-      health_status: (ep.health_status ?? "healthy") as "healthy" | "warning" | "critical",
+      cpu_percent: fresh ? ep.cpu_percent ?? null : null,
+      memory_percent: fresh ? ep.memory_percent ?? null : null,
+      disk_percent: fresh ? ep.disk_percent ?? null : null,
+      uptime_seconds: fresh ? ep.uptime_seconds ?? null : null,
+      health_score: fresh ? ep.health_score ?? null : null,
+      health_status: metricsState === "stale" ? "stale" : ep.health_status ?? "unknown",
       wol_enabled: ep.wol_enabled ?? null,
       device_type: (ep.device_type ?? "physical") as DeviceType,
-      firewall_active: ep.firewall_active ?? false,
-      antivirus_active: ep.antivirus_active ?? false,
-      firewall_products: (ep.firewall_products ?? []) as SecurityProduct[],
-      antivirus_products: (ep.antivirus_products ?? []) as SecurityProduct[],
-      disk_details: (ep.disk_details ?? []) as DiskDetail[],
-      running_apps: (ep.running_apps ?? []) as ProcessInfo[],
+      firewall_active: fresh ? ep.firewall_active ?? null : null,
+      antivirus_active: fresh ? ep.antivirus_active ?? null : null,
+      firewall_products: (fresh ? ep.firewall_products ?? [] : []) as SecurityProduct[],
+      antivirus_products: (fresh ? ep.antivirus_products ?? [] : []) as SecurityProduct[],
+      disk_details: (fresh ? ep.disk_details ?? [] : []) as DiskDetail[],
+      running_apps: (fresh ? ep.running_apps ?? [] : []) as ProcessInfo[],
       installed_apps: (ep.installed_apps ?? []) as SoftwareInfo[],
-      process_count: ep.process_count ?? null,
+      process_count: fresh ? ep.process_count ?? null : null,
       last_seen: new Date(ep.last_seen).getTime(),
-      last_health_check: ep.last_health_check ? new Date(ep.last_health_check).getTime() : Date.now(),
+      last_health_check: lastHealth,
+      metrics_state: metricsState,
+      metric_states: ep.metric_states,
+      last_inventory_check: ep.last_inventory_check ? Date.parse(ep.last_inventory_check) : null,
+      user_sessions: fresh ? ep.user_sessions ?? null : null,
+      network: fresh ? ep.network ?? null : null,
       connection_uptime: ep.connection_started_at
         ? Math.floor((Date.now() - new Date(ep.connection_started_at).getTime()) / 1000)
         : 0,
@@ -60,12 +72,12 @@ export async function fetchEndpoints(): Promise<EndpointStatus[]> {
           cpuModel: ep.audit?.cpu_model ?? "",
           ramGb: parseRamGb(ep.audit?.ram),
           architecture: ep.audit?.architecture ?? "",
-          diskPercent: ep.audit?.disk_percent ?? ep.disk_percent ?? 0,
+          diskPercent: ep.audit?.disk_percent ?? (fresh ? ep.disk_percent ?? null : null),
         },
         security: {
-          firewall: ep.audit?.firewall_enabled ?? ep.firewall_active ?? false,
+          firewall: ep.audit?.firewall_enabled ?? (fresh ? ep.firewall_active ?? null : null),
           encryption: ep.audit?.encryption_enabled ?? null,
-          antivirus: ep.audit?.antivirus_installed ?? ep.antivirus_active ?? false,
+          antivirus: ep.audit?.antivirus_installed ?? (fresh ? ep.antivirus_active ?? null : null),
           secureBoot: ep.audit?.secure_boot_enabled ?? null,
           tpm: ep.audit?.tpm_present ?? null,
           ssh: ep.audit?.ssh_enabled ?? null,
@@ -78,7 +90,7 @@ export async function fetchEndpoints(): Promise<EndpointStatus[]> {
         lastPatchDate: ep.audit?.last_patch_date ?? new Date().toISOString().slice(0, 10),
         passMaxDays: ep.audit?.pass_max_days ?? 90,
         reportId: ep.audit?.report_id ?? null,
-        riskScore: ep.audit?.risk_score ?? Math.round((100 - ep.health_score) * 0.8),
+        riskScore: ep.audit?.risk_score ?? (ep.health_score == null ? 0 : Math.round((100 - ep.health_score) * 0.8)),
         riskLevel: ep.audit?.risk_level === "critical" ? "high" : ep.audit?.risk_level === "warning" ? "medium" : ep.audit?.risk_level === "high" ? "high" : ep.health_status === "critical" ? "high" : ep.health_status === "warning" ? "medium" : "low",
         riskFindings: (ep.audit?.risk_findings ?? []).map((finding: any) => ({
           id: finding.key,
@@ -96,11 +108,8 @@ export async function fetchEndpoints(): Promise<EndpointStatus[]> {
         })),
         raw_data: ep.audit?.raw_data ?? {},
       },
-    }));
-  } catch (error) {
-    console.error("Failed to fetch endpoints:", error);
-    return [];
-  }
+    };
+  });
 }
 
 function parseCpuCores(cpu: string | null | undefined): number {
@@ -122,25 +131,16 @@ export function getDashboardSummary(
 ): DashboardSummary {
   try {
     const cutoff = Date.now();
-    const online = endpoints.filter(
-      (e) => cutoff - e.last_seen <= 180_000,
-    ).length;
-    const warning = endpoints.filter(
-      (e) => {
-        const age = cutoff - e.last_seen;
-        return age > 180_000 && age <= 300_000;
-      },
-    ).length;
-    const offline = endpoints.filter(
-      (e) => cutoff - e.last_seen > 300_000,
-    ).length;
+    const presence = endpoints.map((endpoint) => connectionStatus(endpoint.last_seen, cutoff));
+    const online = presence.filter((status) => status === "online").length;
+    const warning = presence.filter((status) => status === "warning").length;
+    const offline = presence.filter((status) => status === "offline").length;
     const healthy = endpoints.filter((e) => e.health_status === "healthy").length;
     const atRisk = endpoints.filter((e) => e.audit.riskLevel !== "low").length;
     const critical = endpoints.filter((e) => e.audit.riskLevel === "high").length;
-    const avgHealthScore = endpoints.length > 0
-      ? Math.round(
-          endpoints.reduce((sum, e) => sum + e.health_score, 0) / endpoints.length,
-        )
+    const scores = endpoints.flatMap((endpoint) => endpoint.health_score == null ? [] : [endpoint.health_score]);
+    const avgHealthScore = scores.length > 0
+      ? Math.round(scores.reduce((sum, score) => sum + score, 0) / scores.length)
       : 0;
     const compliance = endpoints.length > 0
       ? Math.round(
@@ -243,7 +243,7 @@ export function getQuickAlerts(endpoints: EndpointStatus[]): QuickAlert[] {
               ? "The endpoint has a critical health status. Investigate its security findings and restore it to a healthy state as soon as possible."
               : "The endpoint has a warning health status. Review its security findings and resolve any issues that need attention.",
           severity: e.health_status === "critical" ? "critical" : "warning",
-          timestamp: e.last_health_check,
+          timestamp: e.last_health_check ?? e.last_seen,
         });
       }
 
@@ -255,7 +255,7 @@ export function getQuickAlerts(endpoints: EndpointStatus[]): QuickAlert[] {
           title: `High CPU usage on ${e.hostname} (${e.cpu_percent}%)`,
           description: `CPU usage is ${e.cpu_percent}%, above the 90% alert threshold. Check for resource-intensive processes or unexpected activity.`,
           severity: "warning",
-          timestamp: e.last_health_check,
+          timestamp: e.last_health_check ?? e.last_seen,
         });
       }
 
@@ -266,7 +266,7 @@ export function getQuickAlerts(endpoints: EndpointStatus[]): QuickAlert[] {
           title: `High memory usage on ${e.hostname} (${e.memory_percent}%)`,
           description: `Memory usage is ${e.memory_percent}%, above the 85% alert threshold. Review memory-consuming processes and available capacity.`,
           severity: "warning",
-          timestamp: e.last_health_check,
+          timestamp: e.last_health_check ?? e.last_seen,
         });
       }
 
@@ -277,7 +277,7 @@ export function getQuickAlerts(endpoints: EndpointStatus[]): QuickAlert[] {
           title: `Disk near full on ${e.hostname} (${e.disk_percent}%)`,
           description: `Disk usage is ${e.disk_percent}%, above the 90% alert threshold. Review disk usage and free space to avoid service disruption.`,
           severity: "critical",
-          timestamp: e.last_health_check,
+          timestamp: e.last_health_check ?? e.last_seen,
         });
       }
     }

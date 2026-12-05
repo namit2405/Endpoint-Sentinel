@@ -21,11 +21,12 @@ describe("Compare page", () => {
       screen.getByRole("button", { name: "Add endpoints to compare" }),
     );
     await user.click(
-      screen.getByRole("checkbox", { name: "Compare srv-web-01" }),
+      await screen.findByRole("checkbox", { name: "Compare srv-web-01" }),
     );
     await user.click(
-      screen.getByRole("checkbox", { name: "Compare srv-backup-04" }),
+      await screen.findByRole("checkbox", { name: "Compare srv-backup-04" }),
     );
+    await user.keyboard("{Escape}");
 
     // The comparison table shows both hostnames and the attribute rows. The
     // hostname appears in both the column header and the Hostname row, so use
@@ -51,11 +52,12 @@ describe("Compare page", () => {
       screen.getByRole("button", { name: "Add endpoints to compare" }),
     );
     await user.click(
-      screen.getByRole("checkbox", { name: "Compare srv-web-01" }),
+      await screen.findByRole("checkbox", { name: "Compare srv-web-01" }),
     );
     await user.click(
-      screen.getByRole("checkbox", { name: "Compare srv-backup-04" }),
+      await screen.findByRole("checkbox", { name: "Compare srv-backup-04" }),
     );
+    await user.keyboard("{Escape}");
 
     // Click a cell for srv-web-01 to open its detail page. The "View details"
     // button appears in the column header and in every row cell, so pick the

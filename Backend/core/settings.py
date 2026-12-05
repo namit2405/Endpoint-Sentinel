@@ -6,7 +6,11 @@ Storage: Filebase S3-compatible (audit reports)
 """
 import logging
 import os
+import re
 from pathlib import Path
+from urllib.parse import urlsplit
+
+from django.core.exceptions import ImproperlyConfigured
 from decouple import Config, Csv, RepositoryEnv, config as default_config
 
 logger = logging.getLogger(__name__)
@@ -147,6 +151,8 @@ REPORTS_BASE_DIR.mkdir(exist_ok=True)
 # ── Heartbeat API Key ──────────────────────────────────────────────────────────
 # REQUIRED: All agents must send: Authorization: Bearer <this value>
 HEARTBEAT_API_KEY = config('HEARTBEAT_API_KEY')
+WINDOWS_ENROLLMENT_KEY = config('WINDOWS_ENROLLMENT_KEY', default='')
+AWS_REPORTS_BUCKET = config('AWS_REPORTS_BUCKET', default='')
 
 # ── CSRF & Security ────────────────────────────────────────────────────────────
 # REQUIRED: Trusted origins for CSRF protection
@@ -158,6 +164,7 @@ WOL_BROADCAST_IP = config('WOL_BROADCAST_IP', default='255.255.255.255')
 WOL_PORT = config('WOL_PORT', default=9, cast=int)
 
 # Current agent version — bump this when new scripts are deployed
+AGENT_PUBLIC_ORIGIN = config("AGENT_PUBLIC_ORIGIN", default="https://47.21.197.149")
 AGENT_CURRENT_VERSION = config('AGENT_CURRENT_VERSION', default='2.0')
 
 # Command polling
@@ -207,3 +214,42 @@ WG_ACCESS_ID   = config('WG_ACCESS_ID',   default='')
 WG_PASSWORD    = config('WG_PASSWORD',    default='')
 WG_API_KEY     = config('WG_API_KEY',     default='')
 
+
+# Image/runtime settings. Only the production Compose service sets this flag.
+ENDPOINT_SENTINEL_PRODUCTION = config("ENDPOINT_SENTINEL_PRODUCTION", default=False, cast=bool)
+B2_IMPORT_ENABLED = config("B2_IMPORT_ENABLED", default=False, cast=bool)
+B2_IMPORT_INTERVAL_SECONDS = config("B2_IMPORT_INTERVAL_SECONDS", default=60, cast=int)
+METRICS_RETENTION_DAYS = config("METRICS_RETENTION_DAYS", default=0, cast=int)
+METRICS_CLEANUP_BATCH_SIZE = config("METRICS_CLEANUP_BATCH_SIZE", default=1000, cast=int)
+WINDOWS_PACKAGE_SIGNER_THUMBPRINT = config("WINDOWS_PACKAGE_SIGNER_THUMBPRINT", default="").upper()
+
+if WINDOWS_PACKAGE_SIGNER_THUMBPRINT and not re.fullmatch(r"[0-9A-F]{40}", WINDOWS_PACKAGE_SIGNER_THUMBPRINT):
+    raise ImproperlyConfigured("Invalid Windows package publisher certificate pin")
+if not 30 <= B2_IMPORT_INTERVAL_SECONDS <= 86400:
+    raise ImproperlyConfigured("B2_IMPORT_INTERVAL_SECONDS must be between 30 and 86400")
+if not 0 <= METRICS_RETENTION_DAYS <= 3650 or not 1 <= METRICS_CLEANUP_BATCH_SIZE <= 5000:
+    raise ImproperlyConfigured("Invalid metrics retention or cleanup batch configuration")
+if B2_IMPORT_ENABLED and not all((B2_APPLICATION_KEY_ID, B2_APPLICATION_KEY, B2_BUCKET, B2_REGION)):
+    raise ImproperlyConfigured("B2 import requires configured bucket, region, and B2 credentials")
+if B2_IMPORT_ENABLED and urlsplit(B2_ENDPOINT).scheme != "https":
+    raise ImproperlyConfigured("B2 import requires an HTTPS endpoint")
+
+if ENDPOINT_SENTINEL_PRODUCTION:
+    if DEBUG or DB_ENGINE != "django.db.backends.postgresql":
+        raise ImproperlyConfigured("Production requires DEBUG=False and PostgreSQL")
+    database = DATABASES["default"]
+    if not all((database["NAME"], database["HOST"], database["USER"], database["PASSWORD"])):
+        raise ImproperlyConfigured("Production PostgreSQL settings must be explicitly configured")
+    if database["HOST"].lower() in {"localhost", "127.0.0.1", "::1"}:
+        raise ImproperlyConfigured("Production PostgreSQL must use the approved separate database service")
+    origin = urlsplit(AGENT_PUBLIC_ORIGIN)
+    if (origin.scheme != "https" or not origin.hostname or origin.username or origin.password
+            or origin.path not in ("", "/") or origin.query or origin.fragment
+            or origin.hostname not in ALLOWED_HOSTS or AGENT_PUBLIC_ORIGIN.rstrip("/") not in CSRF_TRUSTED_ORIGINS):
+        raise ImproperlyConfigured("Configure the production HTTPS agent origin, allowed host, and CSRF origin")
+    if "*" in ALLOWED_HOSTS or not SECRET_KEY or not HEARTBEAT_API_KEY:
+        raise ImproperlyConfigured("Production requires scoped hosts and nonempty signing and heartbeat keys")
+    if WINDOWS_ENROLLMENT_KEY and WINDOWS_ENROLLMENT_KEY == HEARTBEAT_API_KEY:
+        raise ImproperlyConfigured("Windows enrollment requires a separate key")
+    if WINDOWS_ENROLLMENT_KEY and not WINDOWS_PACKAGE_SIGNER_THUMBPRINT:
+        raise ImproperlyConfigured("Production Windows enrollment requires an independently pinned publisher certificate")

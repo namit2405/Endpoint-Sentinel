@@ -86,15 +86,23 @@ function useAuthState() {
     } finally {
       setIsLoggingIn(false);
     }
-  }, []); // Empty dependency array - no dependencies needed
+  }, [accountType]);
 
   const logout = useCallback(() => {
+    if (token) {
+      void fetch(API_BASE_URL + "/api/auth/logout/", {
+        method: "POST",
+        headers: { Authorization: "Token " + token },
+      }).catch(() => {
+        // Local access ends immediately even if the server is unreachable.
+      });
+    }
     clearStoredAuth();
     clearStoredAccountType();
     setUserState(null);
     setTokenState(null);
     setAccountTypeState(null);
-  }, []);
+  }, [token]);
 
   const setAccountType = useCallback((type: AccountType) => {
     setStoredAccountType(type);

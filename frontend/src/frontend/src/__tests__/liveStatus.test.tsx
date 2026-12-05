@@ -1,11 +1,11 @@
 import { renderApp } from "@/test/renderApp";
-import { fireEvent, screen } from "@testing-library/react";
+import { screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 describe("Live Status page", () => {
   it("renders the endpoint table with seeded hostnames and status badges", async () => {
-    const { navigateTo } = renderApp();
-    await navigateTo("Live Status");
+    const { user, navigateTo } = renderApp();
+    await navigateTo("Current Status");
 
     // Seeded hostnames appear in the table.
     expect(screen.getByText("srv-web-01")).toBeInTheDocument();
@@ -18,8 +18,8 @@ describe("Live Status page", () => {
   });
 
   it("renders metric progress bars and human-readable last-seen", async () => {
-    const { navigateTo } = renderApp();
-    await navigateTo("Live Status");
+    const { user, navigateTo } = renderApp();
+    await navigateTo("Current Status");
 
     // Progress bars for CPU/Memory/Disk utilization.
     const progressbars = screen.getAllByRole("progressbar");
@@ -31,8 +31,8 @@ describe("Live Status page", () => {
   });
 
   it("shows the auto-refresh indicator and a manual refresh button", async () => {
-    const { navigateTo } = renderApp();
-    await navigateTo("Live Status");
+    const { user, navigateTo } = renderApp();
+    await navigateTo("Current Status");
 
     expect(
       screen.getByText(/Auto-refreshes every 10 seconds/),
@@ -43,18 +43,13 @@ describe("Live Status page", () => {
   });
 
   it("filters the table by operating system", async () => {
-    const { navigateTo } = renderApp();
-    await navigateTo("Live Status");
+    const { user, navigateTo } = renderApp();
+    await navigateTo("Current Status");
 
-    // Open the OS filter and choose Windows. Radix Select opens on pointer
-    // down, so dispatch pointer events before clicking the option.
     const trigger = screen.getByRole("combobox", {
       name: "Filter by operating system",
     });
-    fireEvent.pointerDown(trigger);
-    fireEvent.pointerUp(trigger);
-    fireEvent.click(trigger);
-    fireEvent.click(screen.getByRole("option", { name: "Windows" }));
+    await user.selectOptions(trigger, screen.getByRole("option", { name: "Windows" }));
 
     // Only Windows hostnames remain; Linux hostnames are filtered out.
     expect(screen.getByText("ws-fin-01")).toBeInTheDocument();
@@ -63,7 +58,7 @@ describe("Live Status page", () => {
 
   it("sorts by risk score when the Risk column header is clicked", async () => {
     const { user, navigateTo } = renderApp();
-    await navigateTo("Live Status");
+    await navigateTo("Current Status");
 
     // Default sort is by hostname ascending; mb-design-01 is first.
     const rows = screen.getAllByRole("row");

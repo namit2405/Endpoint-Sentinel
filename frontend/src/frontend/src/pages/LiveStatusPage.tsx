@@ -1,3 +1,4 @@
+import { connectionStatus } from "@/lib/format";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -95,19 +96,6 @@ const DEVICE_TYPE_OPTIONS: Array<{ value: "all" | DeviceType; label: string }> =
   { value: "vm",       label: "VM" },
 ];
 
-const MIN = 60_000;
-
-/** Derive connection status from last-seen recency: ≤3min online, ≤5min warning, else offline. */
-function connectionStatus(
-  lastSeen: number,
-  now = Date.now(),
-): ConnectionStatus {
-  const diff = now - lastSeen;
-  if (diff <= 3 * MIN) return "online";
-  if (diff <= 5 * MIN) return "warning";
-  return "offline";
-}
-
 const STATUS_LABEL: Record<ConnectionStatus, string> = {
   online: "Online",
   warning: "Warning",
@@ -125,7 +113,7 @@ const COLUMNS: Array<{ key: SortKey; label: string; sortable: boolean }> = [
   { key: "risk", label: "Risk", sortable: true },
 ];
 
-function sortValue(e: EndpointStatus, key: SortKey): string | number {
+function sortValue(e: EndpointStatus, key: SortKey): string | number | null {
   switch (key) {
     case "hostname":
       return e.hostname;
@@ -146,8 +134,9 @@ function sortValue(e: EndpointStatus, key: SortKey): string | number {
   }
 }
 
-function MetricCell({ value }: { value: number }) {
-  const normalizedValue = Math.min(100, Math.max(0, value ?? 0));
+function MetricCell({ value, stale }: { value: number | null; stale?: boolean }) {
+  if (value === null) return <span>{stale ? "Stale" : "Unavailable"}</span>;
+  const normalizedValue = Math.min(100, Math.max(0, value));
 
   return (
     <div className="flex min-w-[7rem] items-center gap-2">
@@ -539,13 +528,13 @@ export default function LiveStatusPage() {
                         {timeAgo(e.last_seen)}
                       </TableCell>
                       <TableCell>
-                        <MetricCell value={e.cpu_percent} />
+                        <MetricCell value={e.cpu_percent} stale={(e.metric_states?.cpu_percent ?? e.metrics_state) === "stale"} />
                       </TableCell>
                       <TableCell>
-                        <MetricCell value={e.memory_percent} />
+                        <MetricCell value={e.memory_percent} stale={(e.metric_states?.memory_percent ?? e.metrics_state) === "stale"} />
                       </TableCell>
                       <TableCell>
-                        <MetricCell value={e.disk_percent} />
+                        <MetricCell value={e.disk_percent} stale={(e.metric_states?.disk_percent ?? e.metrics_state) === "stale"} />
                       </TableCell>
                       <TableCell>
                         <div className="flex items-center gap-2">
@@ -555,7 +544,7 @@ export default function LiveStatusPage() {
                               healthStatusBg(e.health_status),
                             )}
                           >
-                            {e.health_score}
+                            {e.health_score ?? e.health_status}
                           </Badge>
                         </div>
                       </TableCell>

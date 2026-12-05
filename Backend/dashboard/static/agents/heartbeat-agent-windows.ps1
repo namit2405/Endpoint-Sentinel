@@ -17,7 +17,7 @@ New-Item -ItemType Directory -Path "C:\ProgramData\EndpointAgent\Logs" -Force | 
 # when Task Scheduler fires a new instance before the previous one finishes.
 $LogFile = "C:\ProgramData\EndpointAgent\Logs\heartbeat.log"
 try { Stop-Transcript 2>$null } catch {}
-Start-Transcript -Path $LogFile -Force | Out-Null
+Start-Transcript -Path $LogFile -Append | Out-Null
 
 # =============================================================================
 # Load Configuration
@@ -107,7 +107,8 @@ $HeartbeatJson = (@{
 $ApiBase = $env:LOCAL_BASE_URL
 if (-not $ApiBase) { $ApiBase = "https://47.21.197.149" }
 $ApiKey = $env:HEARTBEAT_API_KEY
-if (-not $ApiKey) { $ApiKey = "a3f9c2e1b8d7" }
+if (-not $ApiKey) { $ApiKey = $env:API_KEY }
+if (-not $ApiKey) { throw "HEARTBEAT_API_KEY is required" }
 
 try {
     Invoke-RestMethod -Uri "$ApiBase/api/heartbeat/" -Method POST `

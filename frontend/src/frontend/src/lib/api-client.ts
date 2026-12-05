@@ -241,9 +241,9 @@ class APIClient {
     mac_address: string;
     history: Array<{
       timestamp: string;
-      cpu_percent: number;
-      memory_percent: number;
-      disk_percent: number;
+      cpu_percent: number | null;
+      memory_percent: number | null;
+      disk_percent: number | null;
       health_status: string;
       health_score: number;
       firewall_active: boolean | null;
@@ -269,6 +269,7 @@ class APIClient {
     hours?: number;
     mac_address?: string;
     health?: string;
+    interval?: number;
   }): Promise<{
     endpoints: Array<{
       hostname: string;
@@ -278,9 +279,9 @@ class APIClient {
       health_score: number;
       history: Array<{
         timestamp: string;
-        cpu_percent: number;
-        memory_percent: number;
-        disk_percent: number;
+        cpu_percent: number | null;
+        memory_percent: number | null;
+        disk_percent: number | null;
         health_status: string;
         health_score: number;
         firewall_active: boolean | null;
@@ -294,6 +295,7 @@ class APIClient {
     const params = new URLSearchParams();
     if (options?.limit) params.append("limit", options.limit.toString());
     if (options?.hours) params.append("hours", options.hours.toString());
+    if (options?.interval) params.append("interval", options.interval.toString());
     if (options?.mac_address) params.append("mac_address", options.mac_address);
     if (options?.health) params.append("health", options.health);
 
@@ -326,7 +328,7 @@ class APIClient {
     return this.request("/api/endpoints/status/");
   }
 
-  async fetchLatestReports(): Promise<{ status: string; message: string }> {
+  async fetchLatestReports(): Promise<{ status: "ok" | "skipped"; message: string }> {
     return this.request("/api/dashboard/fetch-latest/", { method: "POST" });
   }
 

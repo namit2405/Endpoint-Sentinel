@@ -14,8 +14,8 @@ from urllib.parse import parse_qs, urlsplit
 from io import StringIO
 from datetime import timedelta
 
-import boto3
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
+from .services.b2 import B2Unavailable, b2_client
 from django.conf import settings
 from django.core.management import call_command
 from django.db.models import Avg, Count, Max, Q
@@ -30,6 +30,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework import status
 
+from .presence import presence_at
 from .models import (
     EndpointDevice,
     EndpointReport,
@@ -77,6 +78,7 @@ def _owned_endpoint_ids(request):
     if not request.user.is_authenticated:
         return set(), set()
 
+    company_ids = set()
     account_type = _account_type(request)
     if account_type == "individual":
         records = LicenseDeviceRecord.objects.filter(
@@ -84,7 +86,6 @@ def _owned_endpoint_ids(request):
             deactivated_at__isnull=True,
         )
     elif account_type == "company":
-        company_ids = set()
         company_admin = getattr(request.user, "company_admin", None)
         employee = getattr(request.user, "employee", None)
         if company_admin:
@@ -99,7 +100,11 @@ def _owned_endpoint_ids(request):
         return set(), set()
 
     mac_addresses = set(records.values_list("mac_address", flat=True))
-    endpoint_ids = set(records.exclude(endpoint_id__isnull=True).values_list("endpoint_id", flat=True))
+    endpoint_ids = set(records.exclude(endpoint_device_id__isnull=True).values_list("endpoint_device_id", flat=True))
+    endpoint_ids.update(records.exclude(endpoint__endpoint_device_id__isnull=True).values_list(
+        "endpoint__endpoint_device_id", flat=True,
+    ))
+    endpoint_ids.update(EndpointDevice.objects.filter(company_id__in=company_ids).values_list("pk", flat=True))
     endpoint_ids.update(
         EndpointDevice.objects.filter(mac_address__in=mac_addresses).values_list("pk", flat=True)
     )
@@ -172,12 +177,9 @@ def _serialize_endpoint_status(ep):
     delta = _now - ep.last_seen
     secs = int(delta.total_seconds())
     
-    if delta <= timedelta(minutes=1):
-        presence = "online"
-    elif delta <= timedelta(minutes=2):
-        presence = "warning"
-    else:
-        presence = "offline"
+    presence = presence_at(ep.last_seen, _now)
+    from .health import current_health, fresh_value
+    score, status = current_health(ep, _now)
     
     if secs < 60:
         last_seen_str = f"{secs} sec ago"
@@ -198,17 +200,13 @@ def _serialize_endpoint_status(ep):
         "last_seen_display": last_seen_str,
         "presence": presence,
         "wol_enabled": ep.wol_enabled,
-        "health_score": ep.health_score,
-        "health_status": ep.health_status,
-        "cpu_percent": ep.cpu_percent,
-        "memory_percent": ep.memory_percent,
-        "disk_percent": ep.disk_percent,
-        "uptime_seconds": ep.uptime_seconds,
-        "process_count": ep.process_count,
-        "firewall_active": ep.firewall_active,
-        "antivirus_active": ep.antivirus_active,
-        "firewall_products": ep.firewall_products if hasattr(ep, 'firewall_products') and ep.firewall_products else [],
-        "antivirus_products": ep.antivirus_products if hasattr(ep, 'antivirus_products') and ep.antivirus_products else [],
+        "health_score": score,
+        "health_status": status,
+        **{name: fresh_value(ep, name, _now) for name in (
+            "cpu_percent", "memory_percent", "disk_percent", "uptime_seconds",
+            "process_count", "firewall_active", "antivirus_active",
+            "firewall_products", "antivirus_products",
+        )},
         "device_type": getattr(ep.endpoint_device, "device_type", "physical") if ep.endpoint_device else "physical",
     }
 
@@ -263,9 +261,9 @@ def overview(request):
     # Heartbeat presence counts
     _now = now()
     all_statuses = _scope_statuses(request, EndpointStatus.objects.all())
-    online_count = sum(1 for s in all_statuses if (_now - s.last_seen) <= timedelta(minutes=1))
-    warning_count = sum(1 for s in all_statuses if timedelta(minutes=1) < (_now - s.last_seen) <= timedelta(minutes=2))
-    offline_count = sum(1 for s in all_statuses if (_now - s.last_seen) > timedelta(minutes=2))
+    online_count = sum(1 for s in all_statuses if presence_at(s.last_seen, _now) == "online")
+    warning_count = sum(1 for s in all_statuses if presence_at(s.last_seen, _now) == "warning")
+    offline_count = sum(1 for s in all_statuses if presence_at(s.last_seen, _now) == "offline")
     heartbeat_total = all_statuses.count()
 
     return Response({
@@ -376,19 +374,27 @@ def inventory(request):
 @permission_classes([IsAuthenticated])
 def fetch_latest_reports(request):
     """Fetch and import the latest audit reports from Backblaze B2."""
+    if settings.REPORT_STORAGE == "local" and not (
+        settings.B2_IMPORT_ENABLED or settings.B2_APPLICATION_KEY_ID or settings.B2_APPLICATION_KEY
+    ):
+        return Response({
+            "status": "skipped",
+            "message": "Audit storage is local. Showing the reports already available.",
+        })
+
     command_output = StringIO()
     try:
         call_command('fetch_b2_reports', stdout=command_output, stderr=command_output)
-    except Exception as exc:
+    except Exception:
         return Response(
-            {"detail": f"Failed to fetch latest reports: {exc}"},
+            {"detail": "Audit reports could not be refreshed."},
             status=status.HTTP_502_BAD_GATEWAY,
         )
 
     return Response({
         "status": "ok",
         "message": "Latest reports fetched successfully.",
-        "output": command_output.getvalue(),
+
     })
 
 
@@ -481,11 +487,13 @@ def machine_detail(request, pk):
 
     # Get live endpoint status for power controls
     endpoint_status = None
+    scoped_status = _scope_statuses(request, EndpointStatus.objects.all())
     try:
         if report.mac_address:
-            endpoint_status = EndpointStatus.objects.get(mac_address=report.mac_address)
+            endpoint_status = scoped_status.get(mac_address=report.mac_address)
         else:
-            endpoint_status = EndpointStatus.objects.filter(hostname=report.hostname).first()
+            matches = list(scoped_status.filter(hostname=report.hostname)[:2])
+            endpoint_status = matches[0] if len(matches) == 1 else None
     except EndpointStatus.DoesNotExist:
         pass
 
@@ -514,17 +522,7 @@ def download_report(request, pk):
         )
 
     try:
-        b2_client = boto3.client(
-            "s3",
-            endpoint_url=getattr(
-                settings,
-                "B2_ENDPOINT",
-                "https://s3.us-east-005.backblazeb2.com",
-            ),
-            aws_access_key_id=settings.B2_APPLICATION_KEY_ID,
-            aws_secret_access_key=settings.B2_APPLICATION_KEY,
-            region_name=getattr(settings, "B2_REGION", "us-east-005"),
-        )
+        client = b2_client()
         key_parts = urlsplit(report.s3_object_key)
         get_args = {
             "Bucket": settings.B2_BUCKET,
@@ -533,12 +531,15 @@ def download_report(request, pk):
         version_id = parse_qs(key_parts.query).get("versionId", [None])[0]
         if version_id:
             get_args["VersionId"] = version_id
-        b2_response = b2_client.get_object(**get_args)
-    except ClientError:
+        b2_response = client.get_object(**get_args)
+    except ClientError as exc:
+        missing = exc.response.get("Error", {}).get("Code") in {"NoSuchKey", "NoSuchVersion", "404"}
         return Response(
-            {"detail": "The original audit report could not be found in Backblaze B2."},
-            status=status.HTTP_404_NOT_FOUND,
+            {"detail": "Audit report unavailable."},
+            status=status.HTTP_404_NOT_FOUND if missing else status.HTTP_502_BAD_GATEWAY,
         )
+    except (B2Unavailable, BotoCoreError):
+        return Response({"detail": "Audit storage unavailable."}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
 
     filename = os.path.basename(key_parts.path) or f"{report.hostname}.html"
     response = StreamingHttpResponse(

@@ -1,3 +1,4 @@
+import { connectionStatus } from "@/lib/format";
 import { MetricsChart } from "@/components/MetricsChart";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -50,7 +51,6 @@ import {
   YAxis,
 } from "recharts";
 
-const MIN = 60_000;
 
 const METRIC_LABEL: Record<MetricKey, string> = {
   cpu: "CPU",
@@ -63,16 +63,6 @@ const METRIC_ICON: Record<MetricKey, React.ReactNode> = {
   memory: <MemoryStick className="size-5" aria-hidden="true" />,
   disk: <HardDrive className="size-5" aria-hidden="true" />,
 };
-
-function connectionStatus(
-  lastSeen: number,
-  now = Date.now(),
-): ConnectionStatus {
-  const diff = now - lastSeen;
-  if (diff <= MIN) return "online";
-  if (diff <= 2 * MIN) return "warning";
-  return "offline";
-}
 
 const STATUS_LABEL: Record<ConnectionStatus, string> = {
   online: "Online",
@@ -128,15 +118,15 @@ function KpiCard({
   ocid,
 }: {
   label: string;
-  value: number;
+  value: number | null;
   unit?: string;
   icon: React.ReactNode;
   trend: TrendPoint[];
   ocid: string;
 }) {
-  const color = unit ? kpiColor(value) : "text-success";
-  const dot = unit ? kpiDot(value) : "bg-success";
-  const chartColor = unit
+  const color = value == null ? "text-muted-foreground" : unit ? kpiColor(value) : "text-success";
+  const dot = value == null ? "bg-muted" : unit ? kpiDot(value) : "bg-success";
+  const chartColor = value != null && unit
     ? value < 70
       ? "oklch(var(--success))"
       : value <= 85
@@ -156,8 +146,8 @@ function KpiCard({
                 color,
               )}
             >
-              {value}
-              {unit && <span className="text-lg">{unit}</span>}
+              {value ?? "Unavailable"}
+              {value != null && unit && <span className="text-lg">{unit}</span>}
             </p>
           </div>
           <div className="flex shrink-0 flex-col items-end gap-2">
@@ -200,7 +190,7 @@ const SORT_COLUMNS: Array<{ key: SortKey; label: string }> = [
   { key: "disk", label: "Disk" },
 ];
 
-function sortValue(e: EndpointStatus, key: SortKey): string | number {
+function sortValue(e: EndpointStatus, key: SortKey): string | number | null {
   switch (key) {
     case "hostname":
       return e.hostname;
@@ -246,8 +236,9 @@ function SortHeader({
   );
 }
 
-function MetricCell({ value }: { value: number }) {
-  const normalizedValue = Math.min(100, Math.max(0, value ?? 0));
+function MetricCell({ value, stale }: { value: number | null; stale?: boolean }) {
+  if (value === null) return <span>{stale ? "Stale" : "Unavailable"}</span>;
+  const normalizedValue = Math.min(100, Math.max(0, value));
 
   return (
     <span
@@ -322,6 +313,7 @@ export default function LiveMonitoring() {
     onlineCount,
     top5,
     history60,
+    historyError,
     trend24,
     onlineTrend,
     alerts,
@@ -532,6 +524,10 @@ export default function LiveMonitoring() {
               <CardContent className="px-5 pb-5">
                 {loading ? (
                   <Skeleton className="h-64 w-full" />
+                ) : historyError ? (
+                  <p className="text-sm text-muted-foreground">Metrics history is temporarily unavailable.</p>
+                ) : history60[chart.metric].length === 0 ? (
+                  <p className="text-sm text-muted-foreground">No recorded samples in the last hour.</p>
                 ) : (
                   <MetricsChart
                     title={chart.title}
@@ -612,13 +608,13 @@ export default function LiveMonitoring() {
                               </span>
                             </TableCell>
                             <TableCell>
-                              <MetricCell value={e.cpu_percent} />
+                              <MetricCell value={e.cpu_percent} stale={(e.metric_states?.cpu_percent ?? e.metrics_state) === "stale"} />
                             </TableCell>
                             <TableCell>
-                              <MetricCell value={e.memory_percent} />
+                              <MetricCell value={e.memory_percent} stale={(e.metric_states?.memory_percent ?? e.metrics_state) === "stale"} />
                             </TableCell>
                             <TableCell>
-                              <MetricCell value={e.disk_percent} />
+                              <MetricCell value={e.disk_percent} stale={(e.metric_states?.disk_percent ?? e.metrics_state) === "stale"} />
                             </TableCell>
                             <TableCell>
                               <Badge
