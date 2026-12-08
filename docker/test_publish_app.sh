@@ -2,6 +2,7 @@
 set -euo pipefail
 
 source_dir=$(cd -- "$(dirname -- "$0")" && pwd)
+cd "$source_dir/.."
 scratch=$(mktemp -d)
 trap 'rm -f -- "$scratch/docker" "$scratch/git" "$scratch/calls" "$scratch/output"; rmdir -- "$scratch"' EXIT
 export MOCK_DIR="$scratch" PATH="$scratch:$PATH" GITHUB_OUTPUT="$scratch/output"
@@ -31,6 +32,7 @@ case "$1" in
         fi
         ;;
     push) [[ "$2" == "ghcr.io/namit2405/endpoint-sentinel:sha-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]] ;;
+    network|run|exec|rm) ;;
     image) printf '%s\n' "${MOCK_REGISTRY_DIGEST:-$MOCK_PUSHED}" ;;
     logout) ;;
     *) exit 99 ;;
@@ -42,6 +44,8 @@ bash "$source_dir/publish-app.sh"
 grep -Fxq "image=$MOCK_PUSHED" "$GITHUB_OUTPUT"
 grep -q '^pull --platform linux/amd64 ' "$scratch/calls"
 grep -q '^build .*docker/Dockerfile.windows-compat ' "$scratch/calls"
+grep -q '^network create --internal ' "$scratch/calls"
+grep -q '^exec .*verify_runtime --http' "$scratch/calls"
 grep -q '^push ' "$scratch/calls"
 
 : > "$scratch/calls"

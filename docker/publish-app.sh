@@ -25,6 +25,7 @@ docker build --platform linux/amd64 --file docker/Dockerfile.windows-compat \
     --build-arg "BASELINE_CATALOG_SHA256=$BASELINE_CATALOG_SHA256" \
     --build-arg "BASELINE_BOOTSTRAP_SHA256=$BASELINE_BOOTSTRAP_SHA256" --tag "$release_tag" .
 
+bash docker/smoke-release-image.sh "$release_tag"
 docker push "$release_tag"
 image=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$release_tag" |
     awk -v prefix="$registry@sha256:" 'index($0, prefix) == 1 { print; exit }')
