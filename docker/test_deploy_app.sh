@@ -32,6 +32,13 @@ case "$1 $2" in
       *com.docker.compose.service*) echo endpoint-sentinel ;;
       '{{.State.Running}}') echo true ;;
       '{{.Image}}') echo 'sha256:0123456789abcdef' ;;
+      '{{json .Config.Env}}')
+        if [[ "${MOCK_CREDENTIAL_DRIFT:-0}" == 1 ]]; then
+          printf '%s\n' '["DB_HOST=endpoint-postgres","DB_NAME=endpoint_sentinel","DB_PORT=5432","WG_PASSWORD=changed$example"]'
+        else
+          printf '%s\n' '["DB_HOST=endpoint-postgres","DB_NAME=endpoint_sentinel","DB_PORT=5432","WG_PASSWORD=mock$example"]'
+        fi
+        ;;
       *'{{json .Mounts}}'*) echo 'unchanged database id, mount and network' ;;
       *) exit 91 ;;
     esac
@@ -46,7 +53,7 @@ case "$1 $2" in
         ;;
       'config --format')
         cat <<'JSON'
-{"services":{"endpoint-sentinel":{"container_name":"endpoint-sentinel","environment":{"DB_HOST":"endpoint-postgres","DB_NAME":"endpoint_sentinel","DB_PORT":"5432"},"ports":[{"published":"8001","target":8001,"host_ip":"127.0.0.1"}],"volumes":[{"type":"volume","source":"endpoint_reports","target":"/app/Backend/Reports"},{"type":"volume","source":"endpoint_static","target":"/app/Backend/staticfiles"}],"networks":{"endpoint-network":{}}}},"networks":{"endpoint-network":{"external":true,"name":"deployment_endpoint-network"}}}
+{"services":{"endpoint-sentinel":{"container_name":"endpoint-sentinel","environment":{"DB_HOST":"endpoint-postgres","DB_NAME":"endpoint_sentinel","DB_PORT":"5432","WG_PASSWORD":"mock$example"},"ports":[{"published":"8001","target":8001,"host_ip":"127.0.0.1"}],"volumes":[{"type":"volume","source":"endpoint_reports","target":"/app/Backend/Reports"},{"type":"volume","source":"endpoint_static","target":"/app/Backend/staticfiles"}],"networks":{"endpoint-network":{}}}},"networks":{"endpoint-network":{"external":true,"name":"deployment_endpoint-network"}}}
 JSON
         ;;
       'pull endpoint-sentinel') ;;
@@ -79,6 +86,10 @@ if MOCK_LOCKED=1 bash "$scratch/runner" deploy "$MOCK_TARGET"; then exit 1; fi
 [[ ! -s "$scratch/calls" ]]
 
 if MOCK_EXTRA_SERVICE=1 bash "$scratch/runner" deploy "$MOCK_TARGET"; then exit 1; fi
+if grep -Eq ' (up|run|pull) ' "$scratch/calls"; then exit 1; fi
+
+: > "$scratch/calls"
+if MOCK_CREDENTIAL_DRIFT=1 bash "$scratch/runner" deploy "$MOCK_TARGET"; then exit 1; fi
 if grep -Eq ' (up|run|pull) ' "$scratch/calls"; then exit 1; fi
 
 : > "$scratch/calls"

@@ -49,7 +49,7 @@ export ENDPOINT_IMAGE="$target"
     { echo 'Unexpected Compose service set.' >&2; exit 1; }
 "${compose[@]}" config --format json |
     python3 -c '
-import json, sys
+import json, subprocess, sys
 spec = json.load(sys.stdin)
 app = spec["services"]["endpoint-sentinel"]
 ports = {(str(x["published"]), x["target"], x.get("host_ip")) for x in app["ports"]}
@@ -74,6 +74,19 @@ valid = (
 )
 if not valid:
     sys.exit("Unexpected Compose network, service, port or volume configuration.")
+
+running_env = json.loads(subprocess.check_output([
+    "docker", "inspect", "--format", "{{json .Config.Env}}", "endpoint-sentinel"
+], text=True))
+running = dict(item.split("=", 1) for item in running_env)
+protected_prefixes = ("DB_", "B2_", "FILEBASE_", "WG_", "WINDOWS_", "AWS_")
+protected_keys = {
+    "SECRET_KEY", "HEARTBEAT_API_KEY", "AGENT_PUBLIC_ORIGIN", "REPORT_STORAGE",
+    "ALLOWED_HOSTS", "CSRF_TRUSTED_ORIGINS", "DEBUG", "ENDPOINT_SENTINEL_PRODUCTION",
+}
+if any(running.get(key) != environment.get(key) for key in running.keys() | environment.keys()
+       if key in protected_keys or key.startswith(protected_prefixes)):
+    sys.exit("Protected application settings differ from the running container. Review the host Compose configuration.")
 '
 
 # A production rollback must satisfy the same Compose health check. Validate

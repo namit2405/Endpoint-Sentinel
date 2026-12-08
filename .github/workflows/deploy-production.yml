@@ -1,5 +1,25 @@
 name: Approved production application deployment
 on:
+  workflow_call:
+    inputs:
+      image:
+        required: true
+        type: string
+      operation:
+        required: true
+        type: string
+      commit:
+        required: true
+        type: string
+    secrets:
+      DEPLOY_HOST:
+        required: false
+      DEPLOY_USER:
+        required: false
+      DEPLOY_SSH_KEY:
+        required: false
+      DEPLOY_HOST_FINGERPRINT:
+        required: false
   workflow_dispatch:
     inputs:
       image:
@@ -25,11 +45,40 @@ concurrency:
 
 jobs:
   application:
-    if: github.ref == 'refs/heads/main' && inputs.authorization == 'APPROVE APPLICATION ONLY'
+    if: >-
+      github.repository == 'namit2405/Endpoint-Sentinel' && github.ref == 'refs/heads/main' && (
+        (github.event_name == 'workflow_dispatch' && inputs.authorization == 'APPROVE APPLICATION ONLY') ||
+        (github.event_name == 'push' && github.ref_protected && vars.AUTO_DEPLOY_PRODUCTION == 'true' &&
+         inputs.operation == 'deploy' && inputs.commit == github.sha))
     # Configure required reviewers and prevent self-review in repository settings.
     environment: production
     runs-on: ubuntu-latest
     steps:
+      - name: Validate release inputs and current main commit
+        env:
+          RELEASE_IMAGE: ${{ inputs.image }}
+          RELEASE_OPERATION: ${{ inputs.operation }}
+          RELEASE_COMMIT: ${{ inputs.commit }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_HOST_FINGERPRINT: ${{ secrets.DEPLOY_HOST_FINGERPRINT }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_IMAGE" =~ ^ghcr\.io/namit2405/endpoint-sentinel@sha256:[0-9a-f]{64}$ ]]
+          [[ "$RELEASE_OPERATION" == deploy || "$RELEASE_OPERATION" == rollback ]]
+          if [[ -z "$DEPLOY_HOST" || -z "$DEPLOY_USER" || -z "$DEPLOY_SSH_KEY" || -z "$DEPLOY_HOST_FINGERPRINT" ]]; then
+            echo 'Production SSH configuration is incomplete.' >&2
+            exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            main_commit=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+            if [[ "$main_commit" != "$RELEASE_COMMIT" ]]; then
+              echo 'A newer commit is on main. This release is superseded.' >&2
+              exit 1
+            fi
+          fi
       - name: Apply reviewed digest through the host's approved Compose runner
         uses: appleboy/ssh-action@v1.2.0
         env:
