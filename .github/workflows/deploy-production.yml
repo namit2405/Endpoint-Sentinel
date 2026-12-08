@@ -30,9 +30,9 @@ on:
         description: Application operation
         required: true
         type: choice
-        options: [deploy, rollback, backup-before-0028]
+        options: [deploy, rollback, backup-before-0028, install-reviewed-runner]
       authorization:
-        description: Enter APPROVE APPLICATION ONLY for deploy/rollback, or VERIFY BACKUP ONLY for backup
+        description: Enter APPROVE APPLICATION ONLY, VERIFY BACKUP ONLY, or INSTALL REVIEWED RUNNER ONLY
         required: true
         type: string
 
@@ -128,3 +128,54 @@ jobs:
           envs: BACKUP_PUBLIC_LOG
           command_timeout: 15m
           script_path: docker/backup-before-0028.sh
+
+  install-reviewed-runner:
+    if: >-
+      github.repository == 'namit2405/Endpoint-Sentinel' && github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      inputs.operation == 'install-reviewed-runner' && inputs.authorization == 'INSTALL REVIEWED RUNNER ONLY'
+    environment: production
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare reviewed runner and require a pinned host
+        env:
+          HOST_PIN: ${{ secrets.DEPLOY_HOST_FINGERPRINT || vars.DEPLOY_HOST_FINGERPRINT }}
+        run: |
+          set -euo pipefail
+          [[ "$HOST_PIN" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]]
+          bash -n docker/deploy-app.sh
+          printf 'RUNNER_BYTES=%s\n' "$(base64 -w0 docker/deploy-app.sh)" >> "$GITHUB_ENV"
+          printf 'RUNNER_HASH=%s\n' "$(sha256sum docker/deploy-app.sh | cut -d ' ' -f1)" >> "$GITHUB_ENV"
+      - name: Install only the reviewed application runner
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          fingerprint: ${{ secrets.DEPLOY_HOST_FINGERPRINT || vars.DEPLOY_HOST_FINGERPRINT }}
+          envs: RUNNER_BYTES,RUNNER_HASH
+          script: |
+            set -eu
+            test "$(hostname -s | tr '[:upper:]' '[:lower:]')" = sa-webserver01
+            cd /data/endpoint-sentinel/deployment
+            test -f compose.yml && test -f .env
+            test ! -L deploy-app.sh
+            umask 077
+            tmp=$(mktemp .deploy-app.XXXXXXXX)
+            trap 'rm -f -- "$tmp"' EXIT
+            printf '%s' "$RUNNER_BYTES" | base64 -d > "$tmp"
+            test "$(sha256sum "$tmp" | cut -d ' ' -f1)" = "$RUNNER_HASH"
+            bash -n "$tmp"
+            if test -e deploy-app.sh; then
+              test "$(sha256sum deploy-app.sh | cut -d ' ' -f1)" = "$RUNNER_HASH"
+              test -x deploy-app.sh
+            else
+              chmod 0755 "$tmp"
+              # Create the target without replacing a file installed concurrently.
+              ln "$tmp" deploy-app.sh
+            fi
+            test "$(sha256sum deploy-app.sh | cut -d ' ' -f1)" = "$RUNNER_HASH"
+            printf 'Verified the reviewed app-only runner at SHA256 %s.\n' "$RUNNER_HASH"
