@@ -30,37 +30,57 @@ describe("Overview page", () => {
     expect(offlineIcon?.parentElement).toHaveClass("text-destructive");
   });
 
-  it("navigates from connection cards to Live Status", async () => {
+  it.each([
+    ["Total", "all", "20 of 20 endpoints"],
+    ["Online", "online", "16 of 20 endpoints"],
+    ["Offline", "offline", "4 of 20 endpoints"],
+  ])("opens Current Status with the %s filter", async (label, filter, count) => {
     const { user } = renderApp();
 
     await screen.findByRole("link", { name: /Total Endpoints/ });
-    await user.click(screen.getByRole("link", { name: /Online Endpoints/ }));
+    await user.click(screen.getByRole("link", { name: new RegExp(`${label} Endpoints`) }));
 
     expect(
       await screen.findByRole("heading", { name: "Live Status", level: 1 }),
     ).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Filter by connection status" })).toHaveValue(filter);
+    expect(await screen.findByText(count)).toBeInTheDocument();
   });
 
-  it("navigates from health cards to Inventory", async () => {
+  it.each([
+    ["Healthy", "healthy", "13 of 20 endpoints"],
+    ["At-risk", "warning", "3 of 20 endpoints"],
+    ["Critical", "critical", "2 of 20 endpoints"],
+  ])("opens Current Status with the %s health score filter", async (label, filter, count) => {
     const { user } = renderApp();
 
-    await screen.findByRole("link", { name: /Healthy Endpoints/ });
-    await user.click(screen.getByRole("link", { name: /Healthy Endpoints/ }));
+    await user.click(await screen.findByRole("link", { name: new RegExp(`${label} Endpoints`) }));
 
     expect(
-      await screen.findByRole("heading", { name: "Machine Inventory", level: 1 }),
+      await screen.findByRole("heading", { name: "Live Status", level: 1 }),
     ).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Filter by health score" })).toHaveValue(filter);
+    expect(screen.getByRole("combobox", { name: "Filter by connection status" })).toHaveValue("all");
+    expect(await screen.findByText(count)).toBeInTheDocument();
   });
 
-  it("renders risk KPI cards with endpoint counts", async () => {
-    renderApp();
+  it("accounts for the whole fleet and opens the list of endpoints without a score", async () => {
+    const { user } = renderApp();
 
     const risk = await screen.findByRole("region", {
-      name: "Risk posture summary",
+      name: "System health summary",
     });
     expect(within(risk).getByText("Healthy Endpoints")).toBeInTheDocument();
     expect(within(risk).getByText("At-risk Endpoints")).toBeInTheDocument();
     expect(within(risk).getByText("Critical Endpoints")).toBeInTheDocument();
+    expect(within(risk).getByRole("link", { name: /Healthy Endpoints: 13.*12 online.*1 offline/ })).toBeInTheDocument();
+    expect(within(risk).getByRole("link", { name: /At-risk Endpoints: 3.*2 online.*1 offline/ })).toBeInTheDocument();
+    expect(within(risk).getByRole("link", { name: /Critical Endpoints: 2.*1 online.*1 offline/ })).toBeInTheDocument();
+    expect(within(risk).getByText("1 online · 1 offline")).toBeInTheDocument();
+    await user.click(within(risk).getByRole("link", { name: "No health score (2)" }));
+    expect(await screen.findByText("2 of 20 endpoints")).toBeInTheDocument();
+    expect(screen.getByText("ws-legacy-03")).toBeInTheDocument();
+    expect(screen.getByText("node-lab-27")).toBeInTheDocument();
   });
 
   it("renders the three chart cards and the OS distribution legend", async () => {

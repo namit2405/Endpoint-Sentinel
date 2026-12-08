@@ -1,4 +1,5 @@
 import type { ConnectionStatus, HealthStatus, RiskLevel } from "./types";
+import { securityHealthBand } from "./security-health";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -57,14 +58,7 @@ export function healthStatusColor(status: HealthStatus): string {
 
 /** Map a connection status to a semantic color token. */
 export function connectionStatusColor(status: ConnectionStatus): string {
-  switch (status) {
-    case "online":
-      return "text-success";
-    case "warning":
-      return "text-warning";
-    case "offline":
-      return "text-destructive";
-  }
+  return status === "online" ? "text-success" : "text-destructive";
 }
 
 /** Map a risk level to a semantic color token. */
@@ -95,15 +89,14 @@ export function riskScoreBg(score: number): string {
 
 /** Map a security health score (0-100) to a semantic background token for badges. */
 export function securityHealthScoreBg(score: number): string {
-  if (score > 70) return "bg-success/15 text-success";
-  if (score > 30) return "bg-warning/15 text-warning";
-  return "bg-destructive/15 text-destructive";
+  return healthStatusBg(securityHealthBand(score));
 }
 
 /** Map a security health score (0-100) to a semantic text color token. */
 export function securityHealthScoreColor(score: number): string {
-  if (score > 70) return "text-success";
-  if (score > 30) return "text-warning";
+  const band = securityHealthBand(score);
+  if (band === "healthy") return "text-success";
+  if (band === "warning") return "text-warning";
   return "text-destructive";
 }
 
@@ -123,14 +116,7 @@ export function healthStatusBg(status: HealthStatus): string {
 
 /** Map a connection status to a semantic background token for pill badges. */
 export function connectionStatusBg(status: ConnectionStatus): string {
-  switch (status) {
-    case "online":
-      return "bg-success/15 text-success";
-    case "warning":
-      return "bg-warning/15 text-warning";
-    case "offline":
-      return "bg-destructive/15 text-destructive";
-  }
+  return status === "online" ? "bg-success/15 text-success" : "bg-destructive/15 text-destructive";
 }
 
 /** Map a risk score to a progress-bar color token. */
@@ -149,8 +135,5 @@ export function utilizationBarColor(value: number | null): string {
 }
 
 export function connectionStatus(lastSeen: number, now = Date.now()): ConnectionStatus {
-  const age = now - lastSeen;
-  if (age <= 60_000) return "online";
-  if (age <= 120_000) return "warning";
-  return "offline";
+  return now - lastSeen <= 3 * MIN ? "online" : "offline";
 }

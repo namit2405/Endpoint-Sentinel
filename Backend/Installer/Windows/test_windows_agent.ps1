@@ -163,19 +163,28 @@ try {
         })
     }
     $script:tamper = $true
+    $script:interruptDownload = $false
     function Invoke-WebRequest {
         param($Uri,$OutFile,$Headers,$TimeoutSec,$MaximumRedirection,[switch]$UseBasicParsing)
         $name = ([uri]$Uri).Segments[-1]
         $body = if ($script:tamper -and $name -eq 'windows-audit.ps1') { 'altered' } else { $fixtures[$name] }
         [IO.File]::WriteAllText($OutFile,$body)
+        if ($script:interruptDownload -and $name -eq 'windows-audit.ps1') { throw 'Fixture transport interrupted' }
     }
     $packages = Join-Path $scratch 'packages'
     $rejected = $false
     try { $null = Save-WindowsPackage $manifest $Config $packages } catch { $rejected = $true }
     Assert-True ($rejected -and -not (Test-Path -LiteralPath (Join-Path $packages '3.1.0'))) 'Tampered package never becomes an installed version'
     $script:tamper = $false
+    $script:interruptDownload = $true
+    $rejected = $false
+    try { $null = Save-WindowsPackage $manifest $Config $packages } catch { $rejected = $true }
+    Assert-True ($rejected -and @(Get-ChildItem -LiteralPath $packages -Force).Count -eq 0) 'Interrupted transport leaves no staged or active version'
+    $script:interruptDownload = $false
     Assert-True ((Save-WindowsPackage $manifest $Config $packages) -eq '3.1.0') 'Verified package is installed as one version'
     Assert-True ((Save-WindowsPackage $manifest $Config $packages) -eq '3.1.0') 'Reinstalling identical package is idempotent'
+    foreach ($name in $fixtures.Keys) { $manifest.files.$name.path = "/api/agent/windows/releases/3.1.0/$name" }
+    Assert-True ((Save-WindowsPackage $manifest $Config $packages -VersionScoped) -eq '3.1.0') 'Version-specific downloads preserve package integrity'
     Set-ActivePackage '3.1.0'
     Set-ActivePackage '3.0.0'
     Assert-True ((Get-Content -LiteralPath (Join-Path $scratch 'active-version.txt') -Raw) -eq '3.0.0') 'Version pointer can be replaced atomically'

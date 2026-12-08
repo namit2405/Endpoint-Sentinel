@@ -1,12 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
-import {
-  fetchEndpoints,
-  getDashboardSummary,
-  getQuickAlerts,
-  getHealthTrend,
-  getOSDistribution,
-} from "./endpoints";
-import type { DashboardSummary, EndpointStatus, QuickAlert } from "./types";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { fetchEndpoints, getDashboardSummary } from "./endpoints";
+import type { DashboardSummary, EndpointStatus } from "./types";
 
 export interface UseEndpointsOptions {
   /** When true, simulate a data fetch failure for testing error handling. */
@@ -38,54 +32,57 @@ export function useEndpoints(
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [hasLoaded, setHasLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const inFlight = useRef<AbortController | null>(null);
 
   // Fetch endpoints from backend
-  const loadEndpoints = async () => {
+  const loadEndpoints = useCallback(async () => {
     if (simulateFailure) {
       setError("Unable to reach the monitoring service.");
-      setEndpoints([]);
+      setIsRefreshing(false);
       return;
     }
 
+    if (inFlight.current) return;
+    const controller = new AbortController();
+    inFlight.current = controller;
+    setIsRefreshing(true);
     try {
-      setIsRefreshing(true);
+      const data = await fetchEndpoints(controller.signal);
+      if (controller.signal.aborted) return;
       setError(null);
-      const data = await fetchEndpoints();
       setEndpoints(data);
       setLastRefreshed(Date.now());
+      setHasLoaded(true);
     } catch (err) {
+      if (controller.signal.aborted) return;
       setError(
         err instanceof Error
           ? err.message
           : "Failed to fetch endpoints from backend",
       );
-      setEndpoints([]);
     } finally {
-      setHasLoaded(true);
-      setIsRefreshing(false);
+      if (inFlight.current === controller) {
+        inFlight.current = null;
+        setIsRefreshing(false);
+      }
     }
-  };
+  }, [simulateFailure]);
 
   // Initial load and auto-refresh
   useEffect(() => {
     loadEndpoints();
     const id = window.setInterval(loadEndpoints, refreshIntervalMs);
-    return () => window.clearInterval(id);
-  }, [refreshIntervalMs, simulateFailure]);
+    return () => {
+      window.clearInterval(id);
+      inFlight.current?.abort();
+      inFlight.current = null;
+    };
+  }, [refreshIntervalMs, loadEndpoints]);
 
   const summary = useMemo<DashboardSummary>(
     () => getDashboardSummary(endpoints),
     [endpoints],
   );
-
-  const refresh = () => {
-    loadEndpoints();
-  };
-
-  const retry = () => {
-    setError(null);
-    loadEndpoints();
-  };
 
   return {
     endpoints,
@@ -93,8 +90,8 @@ export function useEndpoints(
     lastRefreshed,
     isRefreshing,
     hasLoaded,
-    refresh,
+    refresh: loadEndpoints,
     error,
-    retry,
+    retry: loadEndpoints,
   };
 }

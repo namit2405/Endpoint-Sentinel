@@ -34,9 +34,32 @@ export function fleetFixture() {
       connection_started_at: new Date(now - 3_600_000).toISOString(),
       cpu_percent: index === 5 ? 0 : 20 + index, memory_percent: index === 7 ? 92 : 41 + index,
       disk_percent: 41 + index, uptime_seconds: 4242, wol_enabled: index === 3,
-      health_score: index === 5 ? 20 : index === 2 ? 36 : 84,
-      health_status: index === 5 || index === 2 ? "critical" : [1, 4].includes(index) ? "warning" : "healthy",
+      health_score: index === 16 ? null : index === 5 ? 20 : index === 2 ? 36 : [1, 4].includes(index) ? 65 : 84,
+      health_status: index === 16 ? "incomplete" : index === 5 || index === 2 ? "critical" : [1, 4].includes(index) ? "warning" : "healthy",
+      ...(index === 5 ? { last_reported_health: {
+        sample_at: new Date(now - age).toISOString(), cpu_percent: 0, memory_percent: 46,
+        disk_percent: null, health_score: null, health_status: "incomplete",
+        breakdown: {
+          cpu_percent: 0, memory_percent: 46, disk_percent: null, security_score: 75,
+          score: null, status: "incomplete", evaluated_at: new Date(now - age).toISOString(),
+          audit_at: null, cpu_averaged: false, memory_averaged: false, disk_drive: null,
+          deductions: [], caps: [], missing: ["Fresh disk reading"],
+        },
+      } } : index >= 17 ? { last_reported_health: {
+        sample_at: new Date(now - age).toISOString(), cpu_percent: 20 + index,
+        memory_percent: 41 + index, disk_percent: 41 + index,
+        health_score: [75, 50, 0][index - 17], health_status: ["healthy", "warning", "critical"][index - 17],
+      } } : {}),
       firewall_active: firewall, antivirus_active: true,
+      ...(index === 3 ? { process_count: 5, running_apps: [
+        { name: "chrome", display_name: "Google Chrome", pid: 552, cpu_percent: 1.25, memory_mb: 110.5 },
+        { name: "Chrome.exe", pid: 7900, cpu_percent: 2.5, memory_mb: 47.2 },
+        { name: "chrome", pid: 8136, cpu_percent: null, memory_mb: 59.1 },
+        { name: "svchost", pid: 8400, cpu_percent: 0, memory_mb: 0 },
+        { name: "agent-worker", pid: 8401, cpu_percent: null, memory_mb: null },
+      ] } : {}),
+      ...(index === 0 ? { user_sessions: [{ id: 1, username: "lab-console", state: "active", type: "console" }] }
+        : index === 1 ? { user_sessions: [], last_active_user: "lab-remote" } : {}),
       audit: {
         report_id: index + 1, report_date: "2026-01-01T10:00:00Z",
         s3_object_key: "Linux/" + hostname + "/audit.html",

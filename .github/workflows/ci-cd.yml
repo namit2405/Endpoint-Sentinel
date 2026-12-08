@@ -1,8 +1,8 @@
-name: Isolated quality gates
+name: Endpoint Sentinel CI/CD
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: ['**']
 
 permissions:
   contents: read
@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        image: postgres:17
         env:
           POSTGRES_DB: sentinel_ci
           POSTGRES_USER: sentinel_ci
@@ -48,8 +48,10 @@ jobs:
       - run: python Backend/sync_static_agents.py
       - run: bash Backend/heartbeat/test_macos_health.sh
       - run: bash docker/test_deploy_app.sh
+      - run: bash docker/test_publish_app.sh
       - run: |
           bash -n docker/deploy-app.sh
+          bash -n docker/publish-app.sh
           bash -n docker/entrypoint.sh
   frontend:
     runs-on: ubuntu-latest
@@ -82,3 +84,40 @@ jobs:
       - uses: actions/checkout@v4
       - shell: powershell
         run: ./Backend/Installer/Windows/test_windows_agent.ps1 -ScratchRoot $env:RUNNER_TEMP
+
+  publish:
+    needs: [image-build, windows-agent]
+    if: >-
+      github.repository == 'namit2405/Endpoint-Sentinel' && github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' && github.ref_protected && vars.AUTO_DEPLOY_PRODUCTION == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.release.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and publish verified release
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASELINE_IMAGE: ${{ vars.WINDOWS_BASELINE_IMAGE }}
+          BASELINE_CATALOG_SHA256: ${{ vars.WINDOWS_BASELINE_CATALOG_SHA256 }}
+          BASELINE_BOOTSTRAP_SHA256: ${{ vars.WINDOWS_BASELINE_BOOTSTRAP_SHA256 }}
+        run: bash docker/publish-app.sh
+
+  deploy:
+    needs: publish
+    uses: ./.github/workflows/deploy-production.yml
+    with:
+      image: ${{ needs.publish.outputs.image }}
+      operation: deploy
+      commit: ${{ github.sha }}
+    secrets:
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+      DEPLOY_HOST_FINGERPRINT: ${{ secrets.DEPLOY_HOST_FINGERPRINT }}

@@ -262,7 +262,6 @@ def overview(request):
     _now = now()
     all_statuses = _scope_statuses(request, EndpointStatus.objects.all())
     online_count = sum(1 for s in all_statuses if presence_at(s.last_seen, _now) == "online")
-    warning_count = sum(1 for s in all_statuses if presence_at(s.last_seen, _now) == "warning")
     offline_count = sum(1 for s in all_statuses if presence_at(s.last_seen, _now) == "offline")
     heartbeat_total = all_statuses.count()
 
@@ -302,7 +301,7 @@ def overview(request):
         "heartbeat": {
             "total": heartbeat_total,
             "online": online_count,
-            "warning": warning_count,
+            "warning": 0,  # Compatibility field for older dashboard clients.
             "offline": offline_count,
         },
     })

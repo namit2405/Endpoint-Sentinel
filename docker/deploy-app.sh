@@ -49,7 +49,7 @@ export ENDPOINT_IMAGE="$target"
     { echo 'Unexpected Compose service set.' >&2; exit 1; }
 "${compose[@]}" config --format json |
     python3 -c '
-import json, sys
+import json, subprocess, sys
 spec = json.load(sys.stdin)
 app = spec["services"]["endpoint-sentinel"]
 ports = {(str(x["published"]), x["target"], x.get("host_ip")) for x in app["ports"]}
@@ -74,6 +74,19 @@ valid = (
 )
 if not valid:
     sys.exit("Unexpected Compose network, service, port or volume configuration.")
+
+running_env = json.loads(subprocess.check_output([
+    "docker", "inspect", "--format", "{{json .Config.Env}}", "endpoint-sentinel"
+], text=True))
+running = dict(item.split("=", 1) for item in running_env)
+protected_prefixes = ("DB_", "B2_", "FILEBASE_", "WG_", "WINDOWS_", "AWS_")
+protected_keys = {
+    "SECRET_KEY", "HEARTBEAT_API_KEY", "AGENT_PUBLIC_ORIGIN", "REPORT_STORAGE",
+    "ALLOWED_HOSTS", "CSRF_TRUSTED_ORIGINS", "DEBUG", "ENDPOINT_SENTINEL_PRODUCTION",
+}
+if any(running.get(key) != environment.get(key) for key in running.keys() | environment.keys()
+       if key in protected_keys or key.startswith(protected_prefixes)):
+    sys.exit("Protected application settings differ from the running container. Review the host Compose configuration.")
 '
 
 # A production rollback must satisfy the same Compose health check. Validate
@@ -94,10 +107,15 @@ fi
 printf '%s\n' "$previous" > .previous-app-image.tmp
 mv -f .previous-app-image.tmp .previous-app-image
 
-if ! "${compose[@]}" up -d --no-deps --no-build --pull never --wait --wait-timeout 180 "$app"; then
+production_https_ready() {
+    curl --noproxy '*' --fail --silent --show-error --connect-timeout 5 --max-time 10 \
+        --retry 2 --retry-delay 2 --output /dev/null 'https://47.21.197.149/health/ready'
+}
+
+if ! "${compose[@]}" up -d --no-deps --no-build --pull never --wait --wait-timeout 180 "$app" || ! production_https_ready; then
     echo 'Application failed readiness. Restoring the retained image through the same Compose service.' >&2
     export ENDPOINT_IMAGE="$previous"
-    if ! "${compose[@]}" up -d --no-deps --no-build --pull never --wait --wait-timeout 180 "$app"; then
+    if ! "${compose[@]}" up -d --no-deps --no-build --pull never --wait --wait-timeout 180 "$app" || ! production_https_ready; then
         echo 'The retained image also failed readiness. Inspect the application before retrying.' >&2
     fi
     [[ "$(db_identity)" == "$database_before" ]] || echo 'PostgreSQL identity changed externally during the release.' >&2

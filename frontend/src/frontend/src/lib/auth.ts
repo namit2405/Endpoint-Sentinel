@@ -14,6 +14,7 @@ const STORAGE_KEY_PREFIX = "sentinel.auth";
 const USER_KEY = `${STORAGE_KEY_PREFIX}.user`;
 const TOKEN_KEY = `${STORAGE_KEY_PREFIX}.token`;
 const ACCOUNT_TYPE_KEY = `${STORAGE_KEY_PREFIX}.accountType`;
+export const SESSION_REJECTED_EVENT = "sentinel.auth.session-rejected";
 
 export interface AuthUser {
   id: string;
@@ -61,10 +62,18 @@ export function clearStoredAuth(): void {
   }
 }
 
+export function rejectStoredSession(token: string): void {
+  if (getStoredToken() !== token) return;
+  clearStoredAuth();
+  window.dispatchEvent(new Event(SESSION_REJECTED_EVENT));
+}
+
 export function getStoredAccountType(): AccountType | null {
   try {
     const raw = window.localStorage.getItem(ACCOUNT_TYPE_KEY);
-    return (raw === "individual" || raw === "company") ? raw : null;
+    if (raw === "individual" || raw === "company") return raw;
+    const saved = getStoredUser()?.accountType;
+    return saved === "individual" || saved === "company" ? saved : null;
   } catch {
     return null;
   }

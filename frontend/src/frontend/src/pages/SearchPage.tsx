@@ -1,4 +1,8 @@
 import { Badge } from "@/components/ui/badge";
+import { LastReportedData } from "@/components/LastReportedData";
+import { SecurityHealthBadge } from "@/components/SecurityHealthBadge";
+import { SECURITY_HEALTH_OPTIONS, securityHealthBand, securityHealthScore, type SecurityHealthBand } from "@/lib/security-health";
+import { displayedHealthStatus } from "@/lib/endpoint-readings";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -9,8 +13,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { healthStatusBg, riskScoreBg, timeAgo } from "@/lib/format";
-import type { EndpointStatus, OS, RiskLevel } from "@/lib/types";
+import { healthStatusBg, timeAgo } from "@/lib/format";
+import type { EndpointStatus, OS } from "@/lib/types";
 import { useEndpoints } from "@/lib/useEndpoints";
 import { cn } from "@/lib/utils";
 import { Link } from "@tanstack/react-router";
@@ -24,7 +28,6 @@ const QUICK_LINKS = [
 ];
 
 const OS_OPTIONS: Array<OS | "all"> = ["all", "Windows", "Linux", "macOS"];
-const RISK_OPTIONS: Array<RiskLevel | "all"> = ["all", "low", "medium", "high"];
 const LAST_SEEN_OPTIONS = [
   { value: "all", label: "Any time" },
   { value: "hour", label: "Last hour" },
@@ -43,14 +46,14 @@ function parseQuery(raw: string): {
   firewallDisabled: boolean;
   minUpdates: number | null;
   os: OS | null;
-  risk: RiskLevel | null;
+  security: SecurityHealthBand | null;
   text: string;
 } {
   const q = raw.trim().toLowerCase();
   let firewallDisabled = false;
   let minUpdates: number | null = null;
   let os: OS | null = null;
-  let risk: RiskLevel | null = null;
+  let security: SecurityHealthBand | null = null;
 
   // "firewall disabled" / "firewall off" / "firewall"
   if (/\bfirewall\b/.test(q) && /disabled|off|inactive|down/.test(q)) {
@@ -68,12 +71,12 @@ function parseQuery(raw: string): {
   else if (/\blinux\b/.test(q)) os = "Linux";
   else if (/\bmac\b|\bmacos\b/.test(q)) os = "macOS";
 
-  // Risk levels
-  if (/\bhigh\s*risk\b|\brisk\s*:\s*high\b/.test(q)) risk = "high";
-  else if (/\bmedium\s*risk\b|\brisk\s*:\s*medium\b/.test(q)) risk = "medium";
-  else if (/\blow\s*risk\b|\brisk\s*:\s*low\b/.test(q)) risk = "low";
+  if (/\b(?:critical security health|high\s*risk|risk\s*:\s*high)\b/.test(q)) security = "critical";
+  else if (/\b(?:at risk security health|medium\s*risk|risk\s*:\s*medium)\b/.test(q)) security = "warning";
+  else if (/\b(?:healthy security|low\s*risk|risk\s*:\s*low)\b/.test(q)) security = "healthy";
+  else if (/\bunavailable security health\b/.test(q)) security = "unknown";
 
-  return { firewallDisabled, minUpdates, os, risk, text: q };
+  return { firewallDisabled, minUpdates, os, security, text: q };
 }
 
 /** Score an endpoint against a parsed query. Returns null when it does not match. */
@@ -81,7 +84,7 @@ function scoreEndpoint(
   endpoint: EndpointStatus,
   parsed: ReturnType<typeof parseQuery>,
 ): Match | null {
-  const { firewallDisabled, minUpdates, os, risk, text } = parsed;
+  const { firewallDisabled, minUpdates, os, security, text } = parsed;
   const audit = endpoint.audit;
 
   // Structured predicates always win when present.
@@ -102,9 +105,9 @@ function scoreEndpoint(
     if (endpoint.os !== os) return null;
     return { endpoint, score: 800, matchedField: `${os} system` };
   }
-  if (risk) {
-    if (audit.riskLevel !== risk) return null;
-    return { endpoint, score: 700, matchedField: `${risk} risk` };
+  if (security) {
+    if (securityHealthBand(securityHealthScore(endpoint)) !== security) return null;
+    return { endpoint, score: 700, matchedField: "Security Health" };
   }
 
   // General text search with relevance scoring.
@@ -133,10 +136,6 @@ function scoreEndpoint(
       score += 50;
       matchedField = "OS";
     }
-    if (audit.riskLevel.toLowerCase().includes(term)) {
-      score += 40;
-      matchedField = "Risk level";
-    }
   }
   if (score === 0) return null;
   return { endpoint, score, matchedField };
@@ -152,8 +151,6 @@ function buildSuggestions(endpoints: EndpointStatus[], raw: string): string[] {
     if (e.ip_address.toLowerCase().includes(q)) suggestions.add(e.ip_address);
     if (e.mac_address.toLowerCase().includes(q)) suggestions.add(e.mac_address);
     if (e.os.toLowerCase().includes(q)) suggestions.add(e.os);
-    if (e.audit.riskLevel.toLowerCase().includes(q))
-      suggestions.add(`${e.audit.riskLevel} risk`);
   }
   return Array.from(suggestions).slice(0, 6);
 }
@@ -175,7 +172,7 @@ export default function SearchPage() {
   const [query, setQuery] = useState("");
   const [activeQuery, setActiveQuery] = useState("");
   const [osFilter, setOsFilter] = useState<OS | "all">("all");
-  const [riskFilter, setRiskFilter] = useState<RiskLevel | "all">("all");
+  const [riskFilter, setRiskFilter] = useState<SecurityHealthBand | "all">("all");
   const [lastSeenFilter, setLastSeenFilter] = useState("all");
   const [focused, setFocused] = useState(false);
 
@@ -193,7 +190,7 @@ export default function SearchPage() {
       .filter((m): m is Match => m !== null)
       .filter((m) => {
         if (osFilter !== "all" && m.endpoint.os !== osFilter) return false;
-        if (riskFilter !== "all" && m.endpoint.audit.riskLevel !== riskFilter)
+        if (riskFilter !== "all" && securityHealthBand(securityHealthScore(m.endpoint)) !== riskFilter)
           return false;
         if (!matchesLastSeen(m.endpoint, lastSeenFilter, now)) return false;
         return true;
@@ -236,7 +233,7 @@ export default function SearchPage() {
             onKeyDown={(e) => {
               if (e.key === "Enter") runSearch(query);
             }}
-            placeholder="Search hostname, IP, MAC, CPU, OS, risk…"
+            placeholder="Search hostname, IP, MAC, CPU, OS, security health…"
             aria-label="Search endpoints"
             data-ocid="search.input"
             className="h-12 pl-11 pr-10 text-base"
@@ -335,21 +332,19 @@ export default function SearchPage() {
 
               <Select
                 value={riskFilter}
-                onValueChange={(v) => setRiskFilter(v as RiskLevel | "all")}
+                onValueChange={(v) => setRiskFilter(v as SecurityHealthBand | "all")}
               >
                 <SelectTrigger
                   className="h-9 w-[150px]"
-                  aria-label="Filter by risk"
+                  aria-label="Filter by security health"
                   data-ocid="search.filter.risk"
                 >
-                  <SelectValue placeholder="Risk" />
+                  <SelectValue placeholder="Security Health" />
                 </SelectTrigger>
                 <SelectContent>
-                  {RISK_OPTIONS.map((r) => (
-                    <SelectItem key={r} value={r}>
-                      {r === "all"
-                        ? "All risk"
-                        : `${r[0].toUpperCase()}${r.slice(1)} risk`}
+                  {SECURITY_HEALTH_OPTIONS.map(({ value, label }) => (
+                    <SelectItem key={value} value={value}>
+                      {label}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -438,6 +433,7 @@ export default function SearchPage() {
                           <Server className="size-5" aria-hidden="true" />
                         </div>
                         <div className="min-w-0">
+                          <LastReportedData endpoint={endpoint} />
                           <div className="flex flex-wrap items-center gap-2">
                             <h3 className="truncate font-mono text-base font-semibold text-foreground">
                               {endpoint.hostname}
@@ -470,21 +466,14 @@ export default function SearchPage() {
                       </div>
 
                       <div className="flex shrink-0 flex-wrap items-center gap-2">
-                        <span
-                          className={cn(
-                            "inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold",
-                            riskScoreBg(endpoint.audit.riskScore),
-                          )}
-                        >
-                          {endpoint.audit.riskScore} risk
-                        </span>
+                        <SecurityHealthBadge score={securityHealthScore(endpoint)} label />
                         <span
                           className={cn(
                             "inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold capitalize",
-                            healthStatusBg(endpoint.health_status),
+                            healthStatusBg(displayedHealthStatus(endpoint)),
                           )}
                         >
-                          {endpoint.health_status}
+                          {displayedHealthStatus(endpoint)}
                         </span>
                         <span className="text-xs text-muted-foreground">
                           {timeAgo(endpoint.last_seen, now)}
@@ -513,7 +502,7 @@ export default function SearchPage() {
           </h3>
           <p className="mt-1 max-w-md text-sm text-muted-foreground">
             Search by hostname, IP address, MAC address, CPU model, operating
-            system, or risk level. Use the example searches above to get
+            system, or security health. Use the example searches above to get
             started.
           </p>
         </div>

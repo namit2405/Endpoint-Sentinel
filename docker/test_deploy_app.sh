@@ -3,7 +3,7 @@ set -euo pipefail
 
 source_dir=$(cd -- "$(dirname -- "$0")" && pwd)
 scratch=$(mktemp -d)
-trap 'rm -f -- "$scratch/docker" "$scratch/flock" "$scratch/runner" "$scratch/.env" "$scratch/compose.yml" "$scratch/calls" "$scratch/.application-release.lock" "$scratch/.previous-app-image" "$scratch/.previous-app-image.tmp"; rmdir -- "$scratch"' EXIT
+trap 'rm -f -- "$scratch/docker" "$scratch/flock" "$scratch/curl" "$scratch/runner" "$scratch/.env" "$scratch/compose.yml" "$scratch/calls" "$scratch/.application-release.lock" "$scratch/.previous-app-image" "$scratch/.previous-app-image.tmp"; rmdir -- "$scratch"' EXIT
 
 # This copy targets the scratch directory and only invokes the fake Docker CLI.
 sed 's|^dir=/data/endpoint-sentinel/deployment$|dir=$MOCK_DEPLOY_DIR|' "$source_dir/deploy-app.sh" > "$scratch/runner"
@@ -15,6 +15,13 @@ export MOCK_PREVIOUS="$MOCK_REPO@sha256:$digest"
 printf -v digest 'b%.0s' {1..64}
 export MOCK_TARGET="$MOCK_REPO@sha256:$digest"
 export PATH="$scratch:$PATH"
+
+cat > "$scratch/curl" <<'SHIM'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$*" == *'--fail'* && "${!#}" == 'https://47.21.197.149/health/ready' ]]
+[[ "${MOCK_BAD_HTTPS:-0}" == 0 || "$ENDPOINT_IMAGE" == "$MOCK_PREVIOUS" ]]
+SHIM
 
 cat > "$scratch/flock" <<'SHIM'
 #!/usr/bin/env bash
@@ -32,6 +39,13 @@ case "$1 $2" in
       *com.docker.compose.service*) echo endpoint-sentinel ;;
       '{{.State.Running}}') echo true ;;
       '{{.Image}}') echo 'sha256:0123456789abcdef' ;;
+      '{{json .Config.Env}}')
+        if [[ "${MOCK_CREDENTIAL_DRIFT:-0}" == 1 ]]; then
+          printf '%s\n' '["DB_HOST=endpoint-postgres","DB_NAME=endpoint_sentinel","DB_PORT=5432","WG_PASSWORD=changed$example"]'
+        else
+          printf '%s\n' '["DB_HOST=endpoint-postgres","DB_NAME=endpoint_sentinel","DB_PORT=5432","WG_PASSWORD=mock$example"]'
+        fi
+        ;;
       *'{{json .Mounts}}'*) echo 'unchanged database id, mount and network' ;;
       *) exit 91 ;;
     esac
@@ -46,7 +60,7 @@ case "$1 $2" in
         ;;
       'config --format')
         cat <<'JSON'
-{"services":{"endpoint-sentinel":{"container_name":"endpoint-sentinel","environment":{"DB_HOST":"endpoint-postgres","DB_NAME":"endpoint_sentinel","DB_PORT":"5432"},"ports":[{"published":"8001","target":8001,"host_ip":"127.0.0.1"}],"volumes":[{"type":"volume","source":"endpoint_reports","target":"/app/Backend/Reports"},{"type":"volume","source":"endpoint_static","target":"/app/Backend/staticfiles"}],"networks":{"endpoint-network":{}}}},"networks":{"endpoint-network":{"external":true,"name":"deployment_endpoint-network"}}}
+{"services":{"endpoint-sentinel":{"container_name":"endpoint-sentinel","environment":{"DB_HOST":"endpoint-postgres","DB_NAME":"endpoint_sentinel","DB_PORT":"5432","WG_PASSWORD":"mock$example"},"ports":[{"published":"8001","target":8001,"host_ip":"127.0.0.1"}],"volumes":[{"type":"volume","source":"endpoint_reports","target":"/app/Backend/Reports"},{"type":"volume","source":"endpoint_static","target":"/app/Backend/staticfiles"}],"networks":{"endpoint-network":{}}}},"networks":{"endpoint-network":{"external":true,"name":"deployment_endpoint-network"}}}
 JSON
         ;;
       'pull endpoint-sentinel') ;;
@@ -65,7 +79,7 @@ JSON
   *) exit 93 ;;
 esac
 SHIM
-chmod +x "$scratch/docker" "$scratch/flock"
+chmod +x "$scratch/docker" "$scratch/flock" "$scratch/curl"
 
 python3() { command "${DEPLOY_FIXTURE_PYTHON:-python3}" "$@"; }
 export -f python3
@@ -82,11 +96,20 @@ if MOCK_EXTRA_SERVICE=1 bash "$scratch/runner" deploy "$MOCK_TARGET"; then exit 
 if grep -Eq ' (up|run|pull) ' "$scratch/calls"; then exit 1; fi
 
 : > "$scratch/calls"
+if MOCK_CREDENTIAL_DRIFT=1 bash "$scratch/runner" deploy "$MOCK_TARGET"; then exit 1; fi
+if grep -Eq ' (up|run|pull) ' "$scratch/calls"; then exit 1; fi
+
+: > "$scratch/calls"
 if MOCK_NO_ROLLBACK_PROBE=1 bash "$scratch/runner" deploy "$MOCK_TARGET"; then exit 1; fi
 if grep -Eq ' (up|pull) ' "$scratch/calls"; then exit 1; fi
 
 : > "$scratch/calls"
 if MOCK_FAIL_CANDIDATE=1 bash "$scratch/runner" deploy "$MOCK_TARGET"; then exit 1; fi
+grep -Eq "^$MOCK_TARGET compose .* up -d " "$scratch/calls"
+grep -Eq "^$MOCK_PREVIOUS compose .* up -d " "$scratch/calls"
+
+: > "$scratch/calls"
+if MOCK_BAD_HTTPS=1 bash "$scratch/runner" deploy "$MOCK_TARGET"; then exit 1; fi
 grep -Eq "^$MOCK_TARGET compose .* up -d " "$scratch/calls"
 grep -Eq "^$MOCK_PREVIOUS compose .* up -d " "$scratch/calls"
 

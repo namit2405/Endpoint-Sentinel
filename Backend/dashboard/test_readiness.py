@@ -1,5 +1,8 @@
 from datetime import timedelta
+from hashlib import sha256
 from io import BytesIO, StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import skipUnless
 from unittest.mock import MagicMock, patch
 
@@ -14,7 +17,8 @@ from django.test.utils import CaptureQueriesContext
 from django.utils.timezone import now
 from rest_framework.authtoken.models import Token
 
-from .package_catalog import PackageIntegrityError
+from .package_catalog import PackageIntegrityError, verified_catalog
+from .agent_telemetry import token_digest
 from .models import Company, EndpointDevice, EndpointMetricsHistory, EndpointReport, EndpointStatus, License, LicenseDeviceRecord
 
 
@@ -95,6 +99,73 @@ class ReadinessWorkflowTests(TestCase):
                 self.assertEqual(self.heartbeat(modern=True).status_code, 200)
                 self.assertEqual(self.heartbeat().status_code, 200)
         self.assertEqual(LicenseDeviceRecord.objects.get().pk, self.activation.pk)
+
+    def test_windows_pilot_is_restricted_to_existing_device_and_activation(self):
+        other_mac = "02:33:44:55:66:09"
+        other = EndpointDevice.objects.create(
+            hostname="LAB-09", mac_address=other_mac, company=self.company,
+            agent_token_digest=token_digest(DEVICE_TOKEN),
+        )
+        LicenseDeviceRecord.objects.create(license=self.license, endpoint_device=other, mac_address=other_mac)
+        path = "/api/agent/windows/package/windows-agent.ps1"
+        manifest = "/api/agent/manifest/"
+        confirm = "/api/agent/windows/confirm/"
+        original_digest = "1" * 64
+        requested = {
+            "hostname": other.hostname, "mac_address": other.mac_address, "existing_install": True,
+            "license_key": self.license.license_key, "device_token": "e" * 43,
+        }
+        bootstrap = {"HTTP_AUTHORIZATION": f"Bearer {ENROLLMENT_TOKEN}"}
+        with override_settings(
+            ENDPOINT_SENTINEL_PRODUCTION=True, WINDOWS_PILOT_DEVICE_ID=str(self.device.pk),
+            WINDOWS_PILOT_ACTIVATION_ID=self.activation.pk, WINDOWS_PILOT_CATALOG_SHA256=original_digest,
+            WINDOWS_PACKAGE_SIGNER_THUMBPRINT="A" * 40,
+        ), patch("dashboard.windows_package.verified_catalog", return_value={
+            "version": "2.1.2", "sha256": {"windows-agent.ps1": "a" * 64},
+        }) as catalog:
+            self.assertEqual(self.post("/api/agent/windows/enroll/", requested, bootstrap).status_code, 403)
+            self.assertEqual(self.post("/api/agent/windows/enroll/", {
+                **requested, "hostname": self.device.hostname, "mac_address": MAC, "existing_install": False,
+            }, bootstrap).status_code, 403)
+            self.assertEqual(self.enroll().status_code, 200)
+            catalog.assert_called_with(expected_sha256=original_digest)
+            self.assertEqual(self.client.get(manifest, **self.agent).json()["windows_package"]["version"], "2.1.2")
+            other_headers = {**self.agent, "HTTP_X_ENDPOINT_MAC": other_mac}
+            self.assertIsNone(self.client.get(manifest, **other_headers).json()["windows_package"])
+            self.assertEqual(self.client.get(path, **other_headers).status_code, 503)
+            self.assertEqual(self.post(confirm, {}, other_headers).status_code, 503)
+            self.assertEqual(self.heartbeat(modern=True).status_code, 200)
+            self.assertEqual(self.post(confirm, {}, self.agent).status_code, 409)
+            self.assertEqual(self.post("/api/heartbeat/", {
+                "hostname": self.device.hostname, "mac_address": MAC, "os": "Windows",
+                "agent_version": "2.1.2", "collection_type": "heartbeat",
+                "timestamp": now().isoformat(), "cpu_percent": 0,
+            }, self.agent).status_code, 200)
+            self.assertEqual(self.post(confirm, {}, self.agent).status_code, 200)
+            self.assertEqual(self.heartbeat().status_code, 401)
+            self.assertEqual(LicenseDeviceRecord.objects.count(), 2)
+            self.activation.refresh_from_db()
+            self.assertEqual(self.activation.endpoint_device_id, self.device.pk)
+            self.activation.deactivated_at = now()
+            self.activation.save(update_fields=["deactivated_at"])
+            self.assertEqual(self.client.get(path, **self.agent).status_code, 401)
+
+    def test_windows_pilot_rejects_unapproved_catalog_before_enrollment(self):
+        with override_settings(
+            ENDPOINT_SENTINEL_PRODUCTION=True, WINDOWS_PILOT_DEVICE_ID=str(self.device.pk),
+            WINDOWS_PILOT_ACTIVATION_ID=self.activation.pk, WINDOWS_PILOT_CATALOG_SHA256="1" * 64,
+            WINDOWS_PACKAGE_SIGNER_THUMBPRINT="A" * 40,
+        ), patch("dashboard.windows_package.verified_catalog", return_value={"version": "2.1.1"}):
+            self.assertEqual(self.enroll().status_code, 503)
+            self.device.refresh_from_db()
+            self.assertIsNone(self.device.agent_token_digest)
+        with TemporaryDirectory() as directory:
+            catalog = Path(directory) / "release-lock.json"
+            catalog.write_bytes(b"{}")
+            wrong_digest = sha256(b"unapproved catalog bytes").hexdigest()
+            with patch("dashboard.package_catalog.CATALOG", catalog):
+                with self.assertRaisesRegex(PackageIntegrityError, "approved digest"):
+                    verified_catalog(expected_sha256=wrong_digest)
 
     def heartbeat(self, modern=False):
         body = {"hostname": "LAB-01", "mac_address": MAC, "os": "Windows", "agent_version": "1.4"}
@@ -213,6 +284,20 @@ class ReadinessWorkflowTests(TestCase):
         self.assertTrue(EndpointReport.objects.filter(pk=report.pk).exists())
         self.assertTrue(LicenseDeviceRecord.objects.filter(pk=self.activation.pk).exists())
 
+    def test_endpoint_status_distinguishes_missing_or_revoked_token_from_empty_scope(self):
+        path = "/api/endpoints/status/"
+        missing = self.client.get(path, HTTP_X_ACCOUNT_TYPE="company")
+        self.assertEqual(missing.status_code, 401)
+        self.assertEqual(missing["WWW-Authenticate"], "Token")
+        owner = self.client.get(path, **self.owner)
+        self.assertEqual(owner.status_code, 200)
+        self.assertEqual([row["endpoint_device_id"] for row in owner.json()["endpoints"]], [str(self.device.pk)])
+        self.assertEqual(self.client.get(path, **self.outsider).json()["endpoints"], [])
+
+        self.assertEqual(self.client.post("/api/auth/logout/", **self.owner).status_code, 200)
+        self.assertEqual(self.client.get(path, **self.owner).status_code, 401)
+        self.assertTrue(EndpointStatus.objects.filter(pk=self.status.pk).exists())
+
     def test_history_and_report_poll_queries_do_not_increase_per_endpoint(self):
         def counts():
             result = []
@@ -274,8 +359,9 @@ class TelemetryMigrationTests(TransactionTestCase):
         previous = ("dashboard", "0025_add_installed_apps")
         target = ("dashboard", "0026_endpoint_telemetry")
         freshness = ("dashboard", "0027_endpoint_measurement_freshness")
+        updates = ("dashboard", "0028_windows_agent_updates")
         executor = MigrationExecutor(connection)
-        self.addCleanup(lambda: MigrationExecutor(connection).migrate([freshness]))
+        self.addCleanup(lambda: MigrationExecutor(connection).migrate([updates]))
         executor.migrate([previous])
         old_apps = executor.loader.project_state([previous]).apps
 
@@ -320,6 +406,12 @@ class TelemetryMigrationTests(TransactionTestCase):
         call_command("migrate_release", expected_database=database, release="0027", apply=True, stdout=StringIO())
         executor = MigrationExecutor(connection)
         self.assertIn(freshness, executor.loader.applied_migrations)
+        self.assertNotIn(updates, executor.loader.applied_migrations)
+        call_command("migrate_release", expected_database=database, release="0028", stdout=StringIO())
+        self.assertNotIn(updates, MigrationExecutor(connection).loader.applied_migrations)
+        call_command("migrate_release", expected_database=database, release="0028", apply=True, stdout=StringIO())
+        executor = MigrationExecutor(connection)
+        self.assertIn(updates, executor.loader.applied_migrations)
         migrated_apps = executor.loader.project_state().apps
         for (name, pk), before in snapshots.items():
             migrated = migrated_apps.get_model("dashboard", name)

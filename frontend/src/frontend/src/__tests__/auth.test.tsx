@@ -1,9 +1,10 @@
 import App from "@/App";
-import { clearStoredAuth, getStoredAccountType, getStoredToken } from "@/lib/auth";
+import { apiClient } from "@/lib/api-client";
+import { clearStoredAuth, getStoredAccountType, getStoredToken, getStoredUser, setStoredAuth } from "@/lib/auth";
 import { labFetch, seedSession } from "@/test/authMock";
 import { renderApp } from "@/test/renderApp";
 import { render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 const signInTitle = { name: "Sign in to VP-INFRA" };
 const overviewTitle = { name: "Overview" };
@@ -49,6 +50,69 @@ describe("Django sign-in and account selection", () => {
     await loginAs("company");
     expect(screen.getByText("Lab Company")).toBeInTheDocument();
   });
+
+  it("returns a rejected dashboard session to sign-in and can sign in again", async () => {
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, options?: RequestInit) => {
+      if (String(input).endsWith("/endpoints/status/") && rejectStatus) {
+        expect(new Headers(options?.headers).get("Authorization")).toBe("Token isolated-fixture-token");
+        return new Response(null, { status: 401 });
+      }
+      return labFetch(input, options);
+    });
+    let rejectStatus = true;
+    const { user } = renderApp();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Your session is no longer valid");
+    expect(getStoredToken()).toBeNull();
+    expect(screen.queryByText("Total Endpoints")).not.toBeInTheDocument();
+    rejectStatus = false;
+    await user.click(screen.getByRole("button", { name: /Company Account/ }));
+    await user.type(screen.getByLabelText("Username"), "lab-user");
+    await user.type(screen.getByLabelText("Password"), "fixture-password");
+    await user.click(screen.getByRole("button", { name: "Sign In" }));
+    expect(await screen.findByText("Total Endpoints")).toBeInTheDocument();
+  });
+
+  it("recovers the scope from the stored user when the separate account key is missing", async () => {
+    window.localStorage.removeItem("sentinel.auth.accountType");
+    renderApp();
+    expect(await screen.findByText("Total Endpoints")).toBeInTheDocument();
+    expect(labFetch).toHaveBeenCalledWith("/api/endpoints/status/", expect.objectContaining({
+      headers: expect.objectContaining({ "X-Account-Type": "company" }),
+    }));
+  });
+
+  it("keeps a newer session when an earlier token's 401 arrives late", async () => {
+    let finish!: (response: Response) => void;
+    vi.stubGlobal("fetch", () => new Promise<Response>((resolve) => { finish = resolve; }));
+    const request = apiClient.getEndpointStatus();
+    setStoredAuth(getStoredUser()!, "newer-fixture-token");
+    finish(new Response(null, { status: 401 }));
+    await expect(request).rejects.toThrow("401");
+    expect(getStoredToken()).toBe("newer-fixture-token");
+  });
+
+  it("shows an unavailable fleet before the first success, and keeps the last successful counts on refresh failure", async () => {
+    let fail = true;
+    let fleetCalls = 0;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, options?: RequestInit) => {
+      if (String(input).endsWith("/endpoints/status/")) {
+        fleetCalls += 1;
+        if (fail) return new Response(null, { status: 502 });
+      }
+      return labFetch(input, options);
+    });
+    const { user } = renderApp();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Endpoint data could not be loaded");
+    expect(screen.queryByText("Total Endpoints")).not.toBeInTheDocument();
+    expect(getStoredToken()).toBe("isolated-fixture-token");
+    fail = false;
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Total Endpoints")).toBeInTheDocument();
+    fail = true;
+    await waitFor(() => expect(fleetCalls).toBeGreaterThan(2), { timeout: 12_000 });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Showing the last successful refresh");
+    expect(screen.getByText("Total Endpoints")).toBeInTheDocument();
+  }, 15_000);
 
   it("persists the signed-in account type across a remount", async () => {
     seedSession("company");

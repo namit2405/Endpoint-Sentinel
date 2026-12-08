@@ -42,6 +42,7 @@ export default function SignInPage() {
     isLoggingIn,
     isLoginError,
     loginError,
+    sessionRejected,
     login,
     accountType,
     setAccountType,
@@ -151,7 +152,7 @@ export default function SignInPage() {
             Secure. Monitor. Manage.
           </h1>
           <p className="mt-4 max-w-md text-base leading-relaxed text-sidebar-foreground/70">
-            Complete visibility for your enterprise endpoints — health, risk,
+            Complete visibility for your enterprise endpoints — system health, security,
             and compliance at a glance.
           </p>
           <div className="mt-8 flex flex-wrap gap-2 font-mono text-xs text-sidebar-foreground/60">
@@ -309,6 +310,11 @@ export default function SignInPage() {
               {isLoggingIn ? "Signing in…" : "Sign In"}
             </Button>
 
+            {sessionRejected && !isLoginError && (
+              <p role="alert" className="text-sm text-destructive">
+                Your session is no longer valid. Sign in again.
+              </p>
+            )}
             {isLoginError && loginError && (
               <div className="mt-4 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
                 {loginError.message}

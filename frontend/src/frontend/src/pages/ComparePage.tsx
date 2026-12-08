@@ -1,4 +1,8 @@
 import { Badge } from "@/components/ui/badge";
+import { LastReportedData } from "@/components/LastReportedData";
+import { SecurityHealthBadge } from "@/components/SecurityHealthBadge";
+import { securityHealthScore } from "@/lib/security-health";
+import { displayedHealthReadings, isStaleReading } from "@/lib/endpoint-readings";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -7,7 +11,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { formatPercent, riskScoreBg, utilizationBarColor } from "@/lib/format";
+import { formatPercent, utilizationBarColor } from "@/lib/format";
 import type { EndpointStatus } from "@/lib/types";
 import { useEndpoints } from "@/lib/useEndpoints";
 import { useNavigate, useSearch } from "@tanstack/react-router";
@@ -25,6 +29,21 @@ interface CompareRow {
   label: string;
   getValue: (e: EndpointStatus) => RowValue;
   align?: "left" | "right";
+}
+
+function utilizationReading(e: EndpointStatus, field: "cpu_percent" | "memory_percent"): RowValue {
+  const value = displayedHealthReadings(e)[field];
+  return {
+    raw: value,
+    display: value === null ? <span>{isStaleReading(e, field) ? "Stale" : "Unavailable"}</span> : (
+      <div className="flex items-center gap-2">
+        <div className="h-1.5 w-16 overflow-hidden rounded-full bg-primary/20">
+          <div className={`h-full rounded-full ${utilizationBarColor(value)}`} style={{ width: `${value}%` }} />
+        </div>
+        <span className="font-mono text-sm">{formatPercent(value)}</span>
+      </div>
+    ),
+  };
 }
 
 const ROWS: CompareRow[] = [
@@ -45,41 +64,11 @@ const ROWS: CompareRow[] = [
   },
   {
     label: "CPU",
-    getValue: (e) => ({
-      raw: e.cpu_percent,
-      display: (
-        <div className="flex items-center gap-2">
-          <div className="h-1.5 w-16 overflow-hidden rounded-full bg-primary/20">
-            <div
-              className={`h-full rounded-full ${utilizationBarColor(e.cpu_percent)}`}
-              style={{ width: `${e.cpu_percent ?? 0}%` }}
-            />
-          </div>
-          <span className="font-mono text-sm">
-            {(e.metric_states?.cpu_percent ?? e.metrics_state) === "stale" ? "Stale" : formatPercent(e.cpu_percent)}
-          </span>
-        </div>
-      ),
-    }),
+    getValue: (e) => utilizationReading(e, "cpu_percent"),
   },
   {
     label: "RAM",
-    getValue: (e) => ({
-      raw: e.memory_percent,
-      display: (
-        <div className="flex items-center gap-2">
-          <div className="h-1.5 w-16 overflow-hidden rounded-full bg-primary/20">
-            <div
-              className={`h-full rounded-full ${utilizationBarColor(e.memory_percent)}`}
-              style={{ width: `${e.memory_percent ?? 0}%` }}
-            />
-          </div>
-          <span className="font-mono text-sm">
-            {(e.metric_states?.memory_percent ?? e.metrics_state) === "stale" ? "Stale" : formatPercent(e.memory_percent)}
-          </span>
-        </div>
-      ),
-    }),
+    getValue: (e) => utilizationReading(e, "memory_percent"),
   },
   {
     label: "Firewall",
@@ -129,13 +118,11 @@ const ROWS: CompareRow[] = [
     }),
   },
   {
-    label: "Risk Score",
+    label: "Security Health",
     getValue: (e) => ({
-      raw: e.audit.riskScore,
+      raw: securityHealthScore(e),
       display: (
-        <Badge variant="secondary" className={riskScoreBg(e.audit.riskScore)}>
-          {e.audit.riskScore}
-        </Badge>
+        <SecurityHealthBadge score={securityHealthScore(e)} />
       ),
     }),
   },
@@ -233,6 +220,7 @@ export default function ComparePage() {
                   key={e.mac_address}
                   className="px-3 py-3 text-left align-bottom"
                 >
+                  <LastReportedData endpoint={e} />
                   <button
                     type="button"
                     onClick={() => goToEndpoint(e.mac_address)}
@@ -440,7 +428,7 @@ export default function ComparePage() {
               </h3>
               <p className="mx-auto mt-1 max-w-sm text-sm text-muted-foreground">
                 Choose 2–3 endpoints from the list above to see a side-by-side
-                comparison of their security posture and risk.
+                comparison of their security health and controls.
               </p>
             </div>
           </div>

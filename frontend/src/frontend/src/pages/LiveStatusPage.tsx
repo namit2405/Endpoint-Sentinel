@@ -1,4 +1,6 @@
 import { connectionStatus } from "@/lib/format";
+import { EndpointLoadError } from "@/components/EndpointLoadError";
+import { EndpointUsers } from "@/components/EndpointUsers";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -28,8 +30,6 @@ import {
   connectionStatusBg,
   connectionStatusColor,
   formatPercent,
-  healthStatusBg,
-  riskScoreBg,
   timeAgo,
   utilizationBarColor,
 } from "@/lib/format";
@@ -38,11 +38,16 @@ import type {
   DeviceType,
   EndpointStatus,
   OS,
-  RiskLevel,
+  HealthFilter,
 } from "@/lib/types";
 import { useEndpoints } from "@/lib/useEndpoints";
+import { LastReportedData } from "@/components/LastReportedData";
+import { HealthScoreDetails } from "@/components/HealthScoreDetails";
+import { SecurityHealthBadge } from "@/components/SecurityHealthBadge";
+import { SECURITY_HEALTH_OPTIONS, securityHealthBand, securityHealthScore, type SecurityHealthBand } from "@/lib/security-health";
+import { displayedHealthReadings, HEALTH_OPTIONS, isStaleReading, matchesHealthFilter } from "@/lib/endpoint-readings";
 import { cn } from "@/lib/utils";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useSearch } from "@tanstack/react-router";
 import {
   ArrowDown,
   ArrowUp,
@@ -54,13 +59,14 @@ import { useMemo, useState } from "react";
 
 type SortKey =
   | "hostname"
+  | "users"
   | "status"
   | "last_seen"
   | "cpu_percent"
   | "memory_percent"
   | "disk_percent"
   | "health_score"
-  | "risk";
+  | "securityHealth";
 
 type SortDir = "asc" | "desc";
 
@@ -79,15 +85,7 @@ const STATUS_OPTIONS: Array<{
 }> = [
   { value: "all", label: "All Status" },
   { value: "online", label: "Online" },
-  { value: "warning", label: "Warning" },
   { value: "offline", label: "Offline" },
-];
-
-const RISK_OPTIONS: Array<{ value: "all" | RiskLevel; label: string }> = [
-  { value: "all", label: "All Risk" },
-  { value: "low", label: "Low" },
-  { value: "medium", label: "Medium" },
-  { value: "high", label: "High" },
 ];
 
 const DEVICE_TYPE_OPTIONS: Array<{ value: "all" | DeviceType; label: string }> = [
@@ -98,22 +96,23 @@ const DEVICE_TYPE_OPTIONS: Array<{ value: "all" | DeviceType; label: string }> =
 
 const STATUS_LABEL: Record<ConnectionStatus, string> = {
   online: "Online",
-  warning: "Warning",
   offline: "Offline",
 };
 
 const COLUMNS: Array<{ key: SortKey; label: string; sortable: boolean }> = [
   { key: "hostname", label: "Hostname", sortable: true },
+  { key: "users", label: "Users", sortable: false },
   { key: "status", label: "Status", sortable: true },
   { key: "last_seen", label: "Last Seen", sortable: true },
   { key: "cpu_percent", label: "CPU", sortable: true },
   { key: "memory_percent", label: "Memory", sortable: true },
   { key: "disk_percent", label: "Disk", sortable: true },
+  { key: "securityHealth", label: "Security Health", sortable: true },
   { key: "health_score", label: "Health", sortable: true },
-  { key: "risk", label: "Risk", sortable: true },
 ];
 
 function sortValue(e: EndpointStatus, key: SortKey): string | number | null {
+  const readings = displayedHealthReadings(e);
   switch (key) {
     case "hostname":
       return e.hostname;
@@ -122,15 +121,17 @@ function sortValue(e: EndpointStatus, key: SortKey): string | number | null {
     case "last_seen":
       return e.last_seen;
     case "cpu_percent":
-      return e.cpu_percent;
+      return readings.cpu_percent;
     case "memory_percent":
-      return e.memory_percent;
+      return readings.memory_percent;
     case "disk_percent":
-      return e.disk_percent;
+      return readings.disk_percent;
     case "health_score":
-      return e.health_score;
-    case "risk":
-      return e.audit.riskScore;
+      return readings.health_score;
+    case "securityHealth":
+      return securityHealthScore(e);
+    case "users":
+      return null;
   }
 }
 
@@ -202,13 +203,11 @@ function SortHeader({
 
 export default function LiveStatusPage() {
   const navigate = useNavigate();
-  const { endpoints, isRefreshing, lastRefreshed, refresh } = useEndpoints();
+  const { endpoints, isRefreshing, lastRefreshed, refresh, hasLoaded, error, retry } = useEndpoints();
 
   const [osFilter, setOsFilter] = useState<"all" | OS>("all");
-  const [statusFilter, setStatusFilter] = useState<"all" | ConnectionStatus>(
-    "all",
-  );
-  const [riskFilter, setRiskFilter] = useState<"all" | RiskLevel>("all");
+  const { status: statusFilter = "all", health: healthFilter = "all" } = useSearch({ from: "/live" });
+  const [securityFilter, setSecurityFilter] = useState<"all" | SecurityHealthBand>("all");
   const [deviceTypeFilter, setDeviceTypeFilter] = useState<"all" | DeviceType>("all");
   const [sortKey, setSortKey] = useState<SortKey>("hostname");
   const [sortDir, setSortDir] = useState<SortDir>("asc");
@@ -224,7 +223,8 @@ export default function LiveStatusPage() {
         connectionStatus(e.last_seen, now) !== statusFilter
       )
         return false;
-      if (riskFilter !== "all" && e.audit.riskLevel !== riskFilter)
+      if (!matchesHealthFilter(e, healthFilter, now)) return false;
+      if (securityFilter !== "all" && securityHealthBand(securityHealthScore(e)) !== securityFilter)
         return false;
       if (deviceTypeFilter !== "all" && e.device_type !== deviceTypeFilter) return false;
       return true;
@@ -234,12 +234,14 @@ export default function LiveStatusPage() {
     return [...list].sort((a, b) => {
       const av = sortValue(a, sortKey);
       const bv = sortValue(b, sortKey);
+      if (av == null) return bv == null ? 0 : 1;
+      if (bv == null) return -1;
       if (typeof av === "string" && typeof bv === "string") {
         return av.localeCompare(bv) * dir;
       }
       return ((av as number) - (bv as number)) * dir;
     });
-  }, [endpoints, osFilter, statusFilter, riskFilter, deviceTypeFilter, sortKey, sortDir]);
+  }, [endpoints, osFilter, statusFilter, healthFilter, securityFilter, deviceTypeFilter, sortKey, sortDir]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const safePage = Math.min(page, totalPages);
@@ -274,6 +276,8 @@ export default function LiveStatusPage() {
     void navigate({ to: "/compare", search: { mac: [mac] } });
   };
 
+  if (error && !hasLoaded) return <EndpointLoadError hasLoaded={false} retry={retry} />;
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-1">
@@ -285,6 +289,7 @@ export default function LiveStatusPage() {
         </p>
       </div>
 
+      {error && <EndpointLoadError hasLoaded={hasLoaded} retry={retry} />}
       {/* Auto-refresh indicator */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div
@@ -354,7 +359,7 @@ export default function LiveStatusPage() {
             <Select
               value={statusFilter}
               onValueChange={(v) => {
-                setStatusFilter(v as "all" | ConnectionStatus);
+                void navigate({ to: "/live", search: (prev) => ({ ...prev, status: v as "all" | ConnectionStatus }), replace: true });
                 setPage(1);
               }}
             >
@@ -375,21 +380,21 @@ export default function LiveStatusPage() {
             </Select>
 
             <Select
-              value={riskFilter}
+              value={securityFilter}
               onValueChange={(v) => {
-                setRiskFilter(v as "all" | RiskLevel);
+                setSecurityFilter(v as "all" | SecurityHealthBand);
                 setPage(1);
               }}
             >
               <SelectTrigger
                 className="w-40"
-                aria-label="Filter by risk level"
-                data-ocid="live_status.filter_risk"
+                aria-label="Filter by security health"
+                data-ocid="live_status.filter_security_health"
               >
-                <SelectValue placeholder="All Risk" />
+                <SelectValue placeholder="All Security Health" />
               </SelectTrigger>
               <SelectContent>
-                {RISK_OPTIONS.map((r) => (
+                {SECURITY_HEALTH_OPTIONS.map((r) => (
                   <SelectItem key={r.value} value={r.value}>
                     {r.label}
                   </SelectItem>
@@ -415,6 +420,25 @@ export default function LiveStatusPage() {
                 {DEVICE_TYPE_OPTIONS.map((o) => (
                   <SelectItem key={o.value} value={o.value}>
                     {o.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            <Select
+              value={healthFilter}
+              onValueChange={(v) => {
+                void navigate({ to: "/live", search: (prev) => ({ ...prev, health: v as HealthFilter }), replace: true });
+                setPage(1);
+              }}
+            >
+              <SelectTrigger className="w-44" aria-label="Filter by health score" data-ocid="live_status.filter_health">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {HEALTH_OPTIONS.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -474,6 +498,7 @@ export default function LiveStatusPage() {
               <TableBody>
                 {pageRows.map((e, i) => {
                   const status = connectionStatus(e.last_seen);
+                  const readings = displayedHealthReadings(e);
                   const rowIndex = (safePage - 1) * pageSize + i;
                   return (
                     <TableRow
@@ -492,6 +517,7 @@ export default function LiveStatusPage() {
                     >
                       <TableCell>
                         <div className="flex min-w-0 flex-col">
+                          <LastReportedData endpoint={e} />
                           <div className="flex items-center gap-1.5">
                             <span className="truncate font-mono text-sm font-semibold text-foreground">
                               {e.hostname}
@@ -507,6 +533,7 @@ export default function LiveStatusPage() {
                           </span>
                         </div>
                       </TableCell>
+                      <TableCell><EndpointUsers endpoint={e} /></TableCell>
                       <TableCell>
                         <Badge
                           className={cn(
@@ -528,35 +555,19 @@ export default function LiveStatusPage() {
                         {timeAgo(e.last_seen)}
                       </TableCell>
                       <TableCell>
-                        <MetricCell value={e.cpu_percent} stale={(e.metric_states?.cpu_percent ?? e.metrics_state) === "stale"} />
+                        <MetricCell value={readings.cpu_percent} stale={isStaleReading(e, "cpu_percent")} />
                       </TableCell>
                       <TableCell>
-                        <MetricCell value={e.memory_percent} stale={(e.metric_states?.memory_percent ?? e.metrics_state) === "stale"} />
+                        <MetricCell value={readings.memory_percent} stale={isStaleReading(e, "memory_percent")} />
                       </TableCell>
                       <TableCell>
-                        <MetricCell value={e.disk_percent} stale={(e.metric_states?.disk_percent ?? e.metrics_state) === "stale"} />
+                        <MetricCell value={readings.disk_percent} stale={isStaleReading(e, "disk_percent")} />
                       </TableCell>
                       <TableCell>
-                        <div className="flex items-center gap-2">
-                          <Badge
-                            className={cn(
-                              "rounded-full border-transparent",
-                              healthStatusBg(e.health_status),
-                            )}
-                          >
-                            {e.health_score ?? e.health_status}
-                          </Badge>
-                        </div>
+                        <SecurityHealthBadge score={securityHealthScore(e)} />
                       </TableCell>
                       <TableCell>
-                        <Badge
-                          className={cn(
-                            "rounded-full border-transparent",
-                            riskScoreBg(e.audit.riskScore),
-                          )}
-                        >
-                          {e.audit.riskScore}
-                        </Badge>
+                        <HealthScoreDetails endpoint={e} />
                       </TableCell>
                       <TableCell>
                         <div
@@ -621,7 +632,7 @@ export default function LiveStatusPage() {
                           No endpoints match your filters
                         </p>
                         <p className="text-sm text-muted-foreground">
-                          Try adjusting the OS, status, or risk filters.
+                          Try adjusting your filters.
                         </p>
                       </div>
                     </TableCell>

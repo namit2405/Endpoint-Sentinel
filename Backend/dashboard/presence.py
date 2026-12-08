@@ -1,8 +1,7 @@
 from datetime import timedelta
 
 
-ONLINE_AGE = timedelta(seconds=60)
-OFFLINE_AGE = timedelta(seconds=120)
+ONLINE_AGE = timedelta(minutes=3)
 
 
 def presence_at(last_seen, at):
@@ -11,6 +10,4 @@ def presence_at(last_seen, at):
     age = at - last_seen
     if age <= ONLINE_AGE:
         return "online"
-    if age <= OFFLINE_AGE:
-        return "warning"
     return "offline"

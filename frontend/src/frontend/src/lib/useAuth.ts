@@ -14,6 +14,7 @@ import {
   getStoredAccountType,
   getStoredToken,
   getStoredUser,
+  SESSION_REJECTED_EVENT,
   setStoredAccountType,
   setStoredAuth,
 } from "./auth";
@@ -30,17 +31,32 @@ function useAuthState() {
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [isLoginError, setIsLoginError] = useState(false);
   const [loginError, setLoginError] = useState<Error | null>(null);
+  const [sessionRejected, setSessionRejected] = useState(false);
 
-  // Initialize from storage (only once)
   useEffect(() => {
-    const storedUser = getStoredUser();
-    const storedToken = getStoredToken();
-    const storedAccountType = getStoredAccountType();
-    setUserState(storedUser);
-    setTokenState(storedToken);
-    setAccountTypeState(storedAccountType);
+    const syncSession = () => {
+      setUserState(getStoredUser());
+      setTokenState(getStoredToken());
+      setAccountTypeState(getStoredAccountType());
+    };
+    const onRejected = () => {
+      syncSession();
+      setSessionRejected(true);
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key.startsWith("sentinel.auth.")) {
+        syncSession();
+      }
+    };
+    window.addEventListener(SESSION_REJECTED_EVENT, onRejected);
+    window.addEventListener("storage", onStorage);
+    syncSession();
     setIsInitializing(false);
-  }, []); // Empty dependency array - only run once
+    return () => {
+      window.removeEventListener(SESSION_REJECTED_EVENT, onRejected);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, []);
 
   const login = useCallback(async (username: string, password: string, accountTypeParam?: AccountType) => {
     setIsLoggingIn(true);
@@ -65,6 +81,9 @@ function useAuthState() {
       }
 
       const resolvedAccountType = data.account_type || typeToUse;
+      if (typeof data.token !== "string" || !data.token.trim()) {
+        throw new Error("The sign-in response did not include a session token.");
+      }
       const authUser: AuthUser = {
         id: data.user_id,
         username: data.username,
@@ -77,6 +96,10 @@ function useAuthState() {
       };
 
       setStoredAuth(authUser, data.token);
+      if (getStoredToken() !== data.token) {
+        throw new Error("Allow browser storage to sign in.");
+      }
+      setSessionRejected(false);
       setAccountTypeState(resolvedAccountType);
       setUserState(authUser);
       setTokenState(data.token);
@@ -112,11 +135,12 @@ function useAuthState() {
   return {
     user,
     token,
-    isAuthenticated: !!user && !!token,
+    isAuthenticated: !!user && !!token && !!accountType,
     isInitializing,
     isLoggingIn,
     isLoginError,
     loginError,
+    sessionRejected,
     login,
     logout,
     accountType,

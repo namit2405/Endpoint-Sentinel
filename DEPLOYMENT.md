@@ -17,9 +17,9 @@ name. `compose.production.yml` is a deprecated include of the same topology.
 
 1. Obtain separate approval for production. Configure the GitHub
    `production` environment with required reviewers and prevent self-review.
-   The normal quality workflow does not merge pull requests, publish images,
-   or deploy. After repository quality gates pass, independently approve and
-   publish an immutable image digest. Record the digest of the running,
+   The quality workflow does not merge pull requests. Publication and deployment
+   require the configured automatic release path below or separate manual
+   authorization. Record the digest of the running,
    known-good application image and keep a locally retained reference.
 2. Verify the host's current Compose project label, application and database
    container IDs, app volumes, app environment-file location, loopback port,
@@ -40,6 +40,47 @@ name. `compose.production.yml` is a deprecated include of the same topology.
    assignments, license records, reports, and metrics history. Retain the prior
    app image, application volumes, configuration backup and B2 object versions.
    Keep all development configuration and databases outside production.
+
+## Push-to-production workflow
+
+`ci-cd.yml` runs the quality checks on branch pushes and pull requests. When
+automatic production delivery is enabled, a successful push to protected
+`main` builds the release for that commit, verifies the signed Windows
+baseline, publishes to GHCR, and hands the immutable digest to the production
+workflow. Branch pushes outside `main` run checks only. The production job
+uses the `production` environment and checks that the commit is still the head
+of `main` before connecting to the host. A separate manual deploy or rollback
+remains available through `deploy-production.yml`.
+
+Before setting the repository variable `AUTO_DEPLOY_PRODUCTION=true`:
+
+1. Protect `main` with the four required checks and block force pushes and
+   deletions. Restrict the `production` environment to the `main` branch.
+   Routine releases use the verified checks and the branch restriction without
+   a per-release human approval in GitHub. Keep the flag unset while preparing
+   the host. To promote a new commit directly, push the exact commit to a
+   review branch, wait for the four checks, then push that same commit to `main`.
+2. Make the existing signed Windows 2.1.2 baseline available to GitHub Actions
+   via an approved GHCR digest. Set repository variables `WINDOWS_BASELINE_IMAGE`,
+   `WINDOWS_BASELINE_CATALOG_SHA256`, and `WINDOWS_BASELINE_BOOTSTRAP_SHA256`.
+   Grant the workflow access to the baseline image and the release package.
+3. Verify the deployment environment SSH settings, host registry pull access,
+   and app-only Compose configuration. Install and rehearse the reviewed runner
+   with the existing production credentials and WatchGuard override. It compares
+   protected values to the running container without printing them. The first
+   rollout requires a compatible retained rollback image referenced by an
+   approved GHCR digest, including when the current image was loaded locally.
+4. Complete the backup and separately authorized migration below when a release
+   needs a schema change. The deployment job cannot migrate PostgreSQL.
+   Migration `0028_windows_agent_updates` adds the update-management tables.
+   Run `bash docker/backup-before-0028.sh` on SA-WEBSERVER01 or dispatch the
+   production workflow on `main` with `backup-before-0028` and `VERIFY BACKUP ONLY`.
+   It verifies the archive with a full restore inside a temporary,
+   network-isolated PostgreSQL container. The archive, checksum, and full
+   restore log stay on the VM. Retain them with the release records.
+   Follow [the Windows update runbook](WINDOWS_SCRIPT_UPDATES.md) for the guarded
+   preview and apply steps. Keep Windows automatic agent updates off until their
+   separate production approval.
 
 ## Separate migration authorization
 
@@ -94,7 +135,7 @@ change control before enabling the workflow. The runner locks deployment,
 validates application-only Compose ownership, verifies the database container
 identity, retains the previous application image, preflights the candidate
 schema read-only, and uses Compose with `--no-deps`. It preserves the network,
-volumes, environment file and bind address. A health failure attempts the
+volumes, environment file and bind address. A container or trusted public HTTPS health failure attempts the
 previous image through the same Compose service. The rollback action
 requires the recorded retained digest.
 

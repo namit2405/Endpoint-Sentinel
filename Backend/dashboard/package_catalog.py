@@ -21,9 +21,12 @@ class PackageIntegrityError(Exception):
     """The release does not match its reviewed catalog."""
 
 
-def verified_catalog():
+def verified_catalog(expected_sha256=None):
     try:
-        lock = json.loads(CATALOG.read_text(encoding="utf-8"))
+        catalog = CATALOG.read_bytes()
+        if expected_sha256 is not None and hashlib.sha256(catalog).hexdigest() != expected_sha256:
+            raise PackageIntegrityError("Windows release catalog differs from the approved digest")
+        lock = json.loads(catalog.decode("utf-8"))
         version = WINDOWS_FILES["windows-version.txt"].read_text(encoding="utf-8").strip()
         observed = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in WINDOWS_FILES.items()}
     except (OSError, UnicodeError, ValueError) as exc:

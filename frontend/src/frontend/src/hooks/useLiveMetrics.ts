@@ -67,7 +67,7 @@ function metricRecord<T>(collect: (metric: MetricKey) => T): Record<MetricKey, T
 }
 
 export function useLiveMetrics(options: UseLiveMetricsOptions = {}) {
-  const { endpoints, isRefreshing, lastRefreshed, refresh, error, retry } = useEndpoints(10_000, options);
+  const { endpoints, isRefreshing, hasLoaded, lastRefreshed, refresh, error, retry } = useEndpoints(10_000, options);
   const [recent, setRecent] = useState<EndpointHistory>([]);
   const [daily, setDaily] = useState<EndpointHistory>([]);
   const [historyError, setHistoryError] = useState(false);
@@ -137,7 +137,7 @@ export function useLiveMetrics(options: UseLiveMetricsOptions = {}) {
   }, [endpoints, recent, daily]);
 
   return {
-    ...derived, endpoints, onlineTrend: [] as TrendPoint[], isRefreshing, lastRefreshed,
+    ...derived, endpoints, onlineTrend: [] as TrendPoint[], isRefreshing, hasLoaded, lastRefreshed,
     refresh, retry, error, historyError,
   };
 }
