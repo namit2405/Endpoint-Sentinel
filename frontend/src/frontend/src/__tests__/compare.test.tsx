@@ -36,7 +36,7 @@ describe("Compare page", () => {
     expect(screen.getByText("Hostname")).toBeInTheDocument();
     expect(screen.getByText("OS")).toBeInTheDocument();
     expect(screen.getByText("Firewall")).toBeInTheDocument();
-    expect(screen.getByText("Risk Score")).toBeInTheDocument();
+    expect(screen.getByText("Security Health")).toBeInTheDocument();
 
     // srv-backup-04 has a disabled firewall, shown as a difference.
     expect(screen.getByText("Disabled")).toBeInTheDocument();

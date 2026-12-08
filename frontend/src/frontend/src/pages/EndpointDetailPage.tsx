@@ -1,6 +1,11 @@
 import { Badge } from "@/components/ui/badge";
+import { LastReportedData } from "@/components/LastReportedData";
+import { SecurityHealthBadge } from "@/components/SecurityHealthBadge";
+import { securityHealthScore } from "@/lib/security-health";
+import { displayedHealthReadings, isStaleReading, offlineHealthReport } from "@/lib/endpoint-readings";
 import { Button } from "@/components/ui/button";
-import { useState } from "react";
+import { Fragment, useState } from "react";
+import { groupProcesses } from "@/lib/processes";
 import {
   Card,
   CardContent,
@@ -11,6 +16,7 @@ import {
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
+  connectionStatus,
   formatPercent,
   formatUptime,
   riskScoreBg,
@@ -31,7 +37,6 @@ import type {
   UserInfo,
   TaskInfo,
   PatchInfo,
-  ProcessInfo,
 } from "@/lib/types";
 import { useEndpoints } from "@/lib/useEndpoints";
 import { apiClient } from "@/lib/api-client";
@@ -363,6 +368,7 @@ export default function EndpointDetailPage() {
   const [procPage, setProcPage] = useState(1);
   const [procSortKey, setProcSortKey] = useState<'cpu_percent'|'memory_mb'|'name'>('cpu_percent');
   const [procSortDir, setProcSortDir] = useState<'asc'|'desc'>('desc');
+  const [expandedProcess, setExpandedProcess] = useState<string | null>(null);
 
   const endpoint = endpoints.find(
     (e) => e.mac_address.toLowerCase() === mac.toLowerCase(),
@@ -400,6 +406,10 @@ export default function EndpointDetailPage() {
   }
 
   const { audit } = endpoint;
+  const offline = connectionStatus(endpoint.last_seen) === "offline";
+  const lastReport = offlineHealthReport(endpoint);
+  const diskPercent = lastReport ? lastReport.disk_percent : audit.hardware.diskPercent;
+  const uptime = displayedHealthReadings(endpoint).uptime_seconds;
   const history = audit.history.map((report, index) => ({
     date: report.reportDate,
     key: (report.s3ObjectKey || `Report #${report.reportId}`).split("?")[0],
@@ -426,6 +436,7 @@ export default function EndpointDetailPage() {
       <Card data-ocid="endpoint_detail.header">
         <CardContent className="flex flex-col gap-5 p-6 lg:flex-row lg:items-center lg:justify-between">
           <div className="min-w-0">
+            <LastReportedData endpoint={endpoint} />
             <div className="flex flex-wrap items-center gap-3">
               <h2 className="font-mono text-2xl font-bold tracking-tight text-foreground">
                 {endpoint.hostname}
@@ -444,19 +455,7 @@ export default function EndpointDetailPage() {
                   Virtual Machine
                 </Badge>
               )}
-              <Badge
-                variant="outline"
-                className={`rounded-full ${
-                  audit.riskLevel === "high"
-                    ? "bg-destructive/15 text-destructive"
-                    : audit.riskLevel === "medium"
-                      ? "bg-warning/15 text-warning"
-                      : "bg-success/15 text-success"
-                }`}
-                data-ocid="endpoint_detail.risk_badge"
-              >
-                Score {audit.riskScore}
-              </Badge>
+              <SecurityHealthBadge score={securityHealthScore(endpoint)} label />
             </div>
             <dl className="mt-3 flex flex-wrap gap-x-6 gap-y-2 text-sm">
               <div className="flex items-center gap-1.5">
@@ -524,7 +523,7 @@ export default function EndpointDetailPage() {
               </span>
               <span className="flex items-center gap-2">
                 <span className="font-mono font-medium text-foreground">
-                  {formatPercent(audit.hardware.diskPercent)}
+                  {formatPercent(diskPercent)}
                 </span>
                 {endpoint.disk_details && endpoint.disk_details.length > 0 && (
                   diskExpanded
@@ -534,9 +533,9 @@ export default function EndpointDetailPage() {
               </span>
             </button>
             <Progress
-              value={audit.hardware.diskPercent}
-              indicatorClassName={utilizationBarColor(audit.hardware.diskPercent)}
-              aria-label={`Disk usage ${formatPercent(audit.hardware.diskPercent)}`}
+              value={diskPercent}
+              indicatorClassName={utilizationBarColor(diskPercent)}
+              aria-label={`Disk usage ${formatPercent(diskPercent)}`}
             />
             {diskExpanded && endpoint.disk_details && endpoint.disk_details.length > 0 && (
               <div className="mt-3 space-y-2" data-ocid="endpoint_detail.disk_breakdown">
@@ -565,9 +564,10 @@ export default function EndpointDetailPage() {
 
         {endpoint.os === "Windows" && (
           <SectionCard title="User sessions" description="Console and Remote Desktop sessions" icon={<Network className="size-4" aria-hidden="true" />}>
-            {endpoint.user_sessions == null ? (
+            {offline || endpoint.user_sessions == null ? (
               <p className="text-sm text-muted-foreground">
-                {(endpoint.metric_states?.user_sessions ?? endpoint.metrics_state) === "stale" ? "Session data is stale." : "Session data unavailable."}
+                {offline && endpoint.last_active_user ? `Last active user: ${endpoint.last_active_user}`
+                  : isStaleReading(endpoint, "user_sessions") ? "Session data is stale." : "Session data unavailable."}
               </p>
             ) : endpoint.user_sessions.length ? (
               <ul className="divide-y divide-border">
@@ -603,7 +603,7 @@ export default function EndpointDetailPage() {
             <StatRow label="Last seen" value={timeAgo(endpoint.last_seen)} />
             <StatRow
               label="Device uptime"
-              value={endpoint.uptime_seconds == null ? ((endpoint.metric_states?.uptime_seconds ?? endpoint.metrics_state) === "stale" ? "Stale" : "Unavailable") : formatUptime(endpoint.uptime_seconds * 1000)}
+              value={uptime == null ? (isStaleReading(endpoint, "uptime_seconds") ? "Stale" : "Unavailable") : formatUptime(uptime * 1000)}
             />
             <StatRow
               label="Connection uptime"
@@ -623,19 +623,18 @@ export default function EndpointDetailPage() {
 
       {/* Running Processes & Services */}
       {(() => {
-        const procs = endpoint.running_apps ?? [];
-        const filteredProcs = procSearch.trim()
-          ? procs.filter((p) =>
-              p.name.toLowerCase().includes(procSearch.toLowerCase()) ||
-              (p.display_name ?? '').toLowerCase().includes(procSearch.toLowerCase()),
-            )
-          : procs;
+        const procs = groupProcesses(endpoint.running_apps ?? [], endpoint.os);
+        const query = procSearch.trim().toLowerCase();
+        const filteredProcs = procs.filter((p) => p.name.toLowerCase().includes(query) ||
+          p.instances.some((instance) => instance.display_name?.toLowerCase().includes(query)));
         const sortedProcs = [...filteredProcs].sort((a, b) => {
-          const av = a[procSortKey] as number | string;
-          const bv = b[procSortKey] as number | string;
-          if (av < bv) return procSortDir === 'asc' ? -1 : 1;
-          if (av > bv) return procSortDir === 'asc' ? 1 : -1;
-          return 0;
+          const direction = procSortDir === 'asc' ? 1 : -1;
+          if (procSortKey === 'name') return direction * a.name.localeCompare(b.name);
+          const av = a[procSortKey];
+          const bv = b[procSortKey];
+          if (av === null) return bv === null ? 0 : 1;
+          if (bv === null) return -1;
+          return direction * (av - bv);
         });
         const PROC_PAGE_SIZE = 25;
         const procPageCount = Math.max(1, Math.ceil(sortedProcs.length / PROC_PAGE_SIZE));
@@ -661,15 +660,21 @@ export default function EndpointDetailPage() {
               <ChevronDown className="inline size-3" />
             )
           ) : null;
+        const usage = (value: number | null, unit: "%" | " MB", partial = false) =>
+          value != null && Number.isFinite(value) && value >= 0
+            ? `${value.toLocaleString(undefined, { maximumFractionDigits: 2 })}${unit}${partial ? " (partial)" : ""}`
+            : "Unavailable";
         return (
           <SectionCard
             icon={<MonitorCog className="size-4" aria-hidden="true" />}
             title="Running Processes & Services"
-            description="All active processes including background services"
+            description="Combined CPU and memory for reported processes. Expand a name to see its instances."
             data-ocid="endpoint_detail.running_apps"
           >
             <p className="mb-3 text-xs text-muted-foreground">
-              Showing {filteredProcs.length} processes · {endpoint.process_count ?? "Unavailable"} total{endpoint.last_health_check != null && " · Updated " + timeAgo(endpoint.last_health_check)}
+              {filteredProcs.length} of {procs.length} process names
+              {endpoint.process_count != null && ` · ${endpoint.process_count} reported instances`}
+              {endpoint.last_health_check != null && " · Updated " + timeAgo(endpoint.last_health_check)}
             </p>
             {procs.length === 0 ? (
               <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-border bg-background/60 px-4 py-10 text-center">
@@ -702,52 +707,71 @@ export default function EndpointDetailPage() {
                         >
                           Process Name <ProcSortIcon col="name" />
                         </th>
-                        <th className="pb-2 text-left font-medium text-muted-foreground">PID</th>
                         <th
                           className="cursor-pointer pb-2 text-left font-medium text-muted-foreground hover:text-foreground"
                           onClick={() => toggleProcSort('cpu_percent')}
                         >
-                          CPU % <ProcSortIcon col="cpu_percent" />
+                          Combined CPU <ProcSortIcon col="cpu_percent" />
                         </th>
                         <th
                           className="cursor-pointer pb-2 text-left font-medium text-muted-foreground hover:text-foreground"
                           onClick={() => toggleProcSort('memory_mb')}
                         >
-                          Memory (MB) <ProcSortIcon col="memory_mb" />
+                          Combined Memory <ProcSortIcon col="memory_mb" />
                         </th>
                       </tr>
                     </thead>
                     <tbody>
                       {visibleProcs.map((proc) => {
+                        const groupKey = `${endpoint.mac_address}:${proc.key}`;
+                        const expanded = expandedProcess === groupKey;
+                        const label = proc.displayName || proc.name;
                         const cpuColor =
-                          (proc.cpu_percent ?? -1) > 50
+                          proc.cpu_percent === null ? 'text-muted-foreground' : proc.cpu_percent > 50
                             ? 'text-destructive'
                             : (proc.cpu_percent ?? -1) > 20
                               ? 'text-warning'
                               : 'text-success';
                         return (
-                          <tr key={proc.pid} className="border-b border-border/50 last:border-0">
+                          <Fragment key={groupKey}>
+                          <tr className="border-b border-border/50 last:border-0">
                             <td className="py-2">
-                              <span className="block text-xs font-medium text-foreground">
-                                {proc.display_name && proc.display_name !== proc.name
-                                  ? proc.display_name
-                                  : proc.name}
-                              </span>
-                              {proc.display_name && proc.display_name !== proc.name && (
-                                <span className="block font-mono text-[10px] text-muted-foreground">
-                                  {proc.name}
-                                </span>
-                              )}
+                              <button type="button" aria-expanded={expanded}
+                                aria-label={`${label}, ${proc.instances.length} ${proc.instances.length === 1 ? "instance" : "instances"}`}
+                                className="flex items-center gap-2 rounded text-left text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                onClick={() => setExpandedProcess(expanded ? null : groupKey)}>
+                                <ChevronDown aria-hidden="true" className={cn("size-3.5 shrink-0", expanded && "rotate-180")} />
+                                <span>{label}{label !== proc.name && <span className="block font-mono text-[10px] text-muted-foreground">{proc.name}</span>}</span>
+                                <span className="text-muted-foreground">({proc.instances.length})</span>
+                              </button>
                             </td>
-                            <td className="py-2 font-mono text-xs text-muted-foreground">{proc.pid}</td>
-                            <td className={`py-2 text-xs font-medium ${cpuColor}`}>{formatPercent(proc.cpu_percent)}</td>
-                            <td className="py-2 text-xs text-foreground">{proc.memory_mb} MB</td>
+                            <td className={`py-2 text-xs font-medium ${cpuColor}`}>{usage(proc.cpu_percent, "%", proc.cpuPartial)}</td>
+                            <td className="py-2 text-xs text-foreground">{usage(proc.memory_mb, " MB", proc.memoryPartial)}</td>
                           </tr>
+                          {expanded && (
+                            <tr className="border-b border-border/50 bg-muted/40">
+                              <td colSpan={3} className="p-3">
+                                <table aria-label={`${label} instance breakdown`} className="w-full text-left text-xs">
+                                  <thead><tr className="text-muted-foreground"><th scope="col" className="pb-2">PID</th><th scope="col" className="pb-2">CPU</th><th scope="col" className="pb-2">Memory</th></tr></thead>
+                                  <tbody>
+                                    {proc.instances.map((instance, index) => (
+                                      <tr key={`${instance.pid}-${index}`} className="border-t border-border/50">
+                                        <td className="py-1.5 font-mono">{instance.pid ?? "Unavailable"}</td>
+                                        <td>{usage(instance.cpu_percent, "%")}</td>
+                                        <td>{usage(instance.memory_mb, " MB")}</td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </td>
+                            </tr>
+                          )}
+                          </Fragment>
                         );
                       })}
                       {sortedProcs.length === 0 && (
                         <tr>
-                          <td colSpan={4} className="py-6 text-center text-xs text-muted-foreground">
+                          <td colSpan={3} className="py-6 text-center text-xs text-muted-foreground">
                             No results for "{procSearch}"
                           </td>
                         </tr>

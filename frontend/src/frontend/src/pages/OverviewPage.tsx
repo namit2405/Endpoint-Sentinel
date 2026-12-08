@@ -1,4 +1,5 @@
 import { Badge } from "@/components/ui/badge";
+import { EndpointLoadError } from "@/components/EndpointLoadError";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -21,9 +22,11 @@ import {
   securityHealthScoreColor,
   timeAgo,
 } from "@/lib/format";
+import { securityHealthScore } from "@/lib/security-health";
 import type {
   ConnectionStatus,
-  HealthStatus,
+  HealthFilter,
+  ScoredHealthStatus,
   OS,
   QuickAlert,
 } from "@/lib/types";
@@ -78,7 +81,8 @@ function KpiCard({
   valueClass,
   hint,
   ocid,
-  to,
+  statusFilter,
+  healthFilter,
 }: {
   label: string;
   value: number;
@@ -87,11 +91,13 @@ function KpiCard({
   valueClass: string;
   hint: string;
   ocid: string;
-  to: "/live" | "/inventory";
+  statusFilter?: "all" | ConnectionStatus;
+  healthFilter?: HealthFilter;
 }) {
   return (
     <Link
-      to={to}
+      to="/live"
+      search={{ status: statusFilter, health: healthFilter }}
       aria-label={`${label}: ${value}. ${hint}`}
       className="block rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
     >
@@ -107,7 +113,7 @@ function KpiCard({
             >
               {value}
             </p>
-            <p className="mt-1 truncate text-xs text-muted-foreground">
+            <p className="mt-1 text-xs text-muted-foreground">
               {hint}
             </p>
           </div>
@@ -167,7 +173,7 @@ function ChartCard({
 }
 
 export default function OverviewPage() {
-  const { endpoints, summary, isRefreshing, lastRefreshed, hasLoaded } =
+  const { endpoints, summary, isRefreshing, lastRefreshed, hasLoaded, error, retry } =
     useEndpoints();
   const [selectedAlert, setSelectedAlert] = useState<QuickAlert | null>(null);
 
@@ -178,15 +184,12 @@ export default function OverviewPage() {
   );
   const quickAlerts = useMemo(() => getQuickAlerts(endpoints), [endpoints]);
 
-  const topRisky = useMemo(
+  const lowestSecurityHealth = useMemo(
     () =>
-      [...endpoints]
-        .sort((a, b) => b.audit.riskScore - a.audit.riskScore)
-        .slice(0, 5)
-        .map((e) => ({
-          hostname: e.hostname,
-          riskScore: e.audit.riskScore,
-        })),
+      endpoints.flatMap((e) => {
+        const score = securityHealthScore(e);
+        return score === null ? [] : [{ hostname: e.hostname, securityHealth: score }];
+      }).sort((a, b) => a.securityHealth - b.securityHealth).slice(0, 5),
     [endpoints],
   );
 
@@ -194,6 +197,7 @@ export default function OverviewPage() {
 
   const connectionKpis: {
     label: string;
+    filter: "all" | ConnectionStatus;
     value: number;
     status: ConnectionStatus;
     icon: React.ReactNode;
@@ -202,6 +206,7 @@ export default function OverviewPage() {
   }[] = [
     {
       label: "Total Endpoints",
+      filter: "all",
       value: summary.total,
       status: "online",
       icon: <Server className="size-5" />,
@@ -210,6 +215,7 @@ export default function OverviewPage() {
     },
     {
       label: "Online Endpoints",
+      filter: "online",
       value: summary.online,
       status: "online",
       icon: <Activity className="size-5" />,
@@ -218,6 +224,7 @@ export default function OverviewPage() {
     },
     {
       label: "Offline Endpoints",
+      filter: "offline",
       value: summary.offline,
       status: "offline",
       icon: <WifiOff className="size-5" />,
@@ -226,44 +233,45 @@ export default function OverviewPage() {
     },
   ];
 
-  const riskKpis: {
+  const healthKpis: {
     label: string;
-    value: number;
-    health: HealthStatus;
+    health: ScoredHealthStatus;
     icon: React.ReactNode;
-    hint: string;
+    range: string;
     ocid: string;
   }[] = [
     {
       label: "Healthy Endpoints",
-      value: summary.healthy,
       health: "healthy",
       icon: <ShieldCheck className="size-5" />,
-      hint: "Low risk posture",
+      range: "75–100",
       ocid: "overview.risk.healthy",
     },
     {
       label: "At-risk Endpoints",
-      value: summary.atRisk,
       health: "warning",
       icon: <ShieldAlert className="size-5" />,
-      hint: "Elevated risk",
+      range: "50–74",
       ocid: "overview.risk.warning",
     },
     {
       label: "Critical Endpoints",
-      value: summary.critical,
       health: "critical",
       icon: <ShieldX className="size-5" />,
-      hint: "High risk posture",
+      range: "Below 50",
       ocid: "overview.risk.critical",
     },
   ];
+  const { healthCounts } = summary;
+  const noScore = healthCounts.unscored + healthCounts["offline-unscored"];
 
   const loading = !hasLoaded;
 
+  if (error && loading) return <EndpointLoadError hasLoaded={false} retry={retry} />;
+
   return (
     <div className="space-y-6">
+      {error && <EndpointLoadError hasLoaded={hasLoaded} retry={retry} />}
       {/* Connection KPI row */}
       <section aria-label="Endpoint connection summary">
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
@@ -279,31 +287,43 @@ export default function OverviewPage() {
                   valueClass={connectionStatusBg(kpi.status).split(" ")[1]}
                   hint={kpi.hint}
                   ocid={kpi.ocid}
-                  to="/live"
+                  statusFilter={kpi.filter}
                 />
               ))}
         </div>
       </section>
 
-      {/* Risk KPI row */}
-      <section aria-label="Risk posture summary">
+      {/* System health KPI row */}
+      <section aria-label="System health summary">
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           {loading
             ? ["risk-1", "risk-2", "risk-3"].map((k) => <KpiSkeleton key={k} />)
-            : riskKpis.map((kpi) => (
-                <KpiCard
-                  key={kpi.label}
-                  label={kpi.label}
-                  value={kpi.value}
-                  icon={kpi.icon}
-                  iconClass={healthStatusBg(kpi.health)}
-                  valueClass={healthStatusBg(kpi.health).split(" ")[1]}
-                  hint={kpi.hint}
-                  ocid={kpi.ocid}
-                  to="/inventory"
-                />
-              ))}
+            : healthKpis.map((kpi) => {
+                const online = healthCounts[kpi.health];
+                const offline = healthCounts[`offline-${kpi.health}`];
+                return (
+                  <KpiCard
+                    key={kpi.label}
+                    label={kpi.label}
+                    value={online + offline}
+                    icon={kpi.icon}
+                    iconClass={healthStatusBg(kpi.health)}
+                    valueClass={healthStatusBg(kpi.health).split(" ")[1]}
+                    hint={`${kpi.range} · ${online} online · ${offline} offline (last recorded)`}
+                    ocid={kpi.ocid}
+                    healthFilter={kpi.health}
+                  />
+                );
+              })}
         </div>
+        {!loading && (
+          <div className="mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-1 px-1 text-sm">
+            <Link to="/live" search={{ health: "unscored" }} className="font-medium text-primary underline-offset-4 hover:underline">
+              No health score ({noScore})
+            </Link>
+            <span className="text-muted-foreground">{healthCounts.unscored} online · {healthCounts["offline-unscored"]} offline</span>
+          </div>
+        )}
       </section>
 
       {/* Charts row */}
@@ -453,8 +473,7 @@ export default function OverviewPage() {
         </div>
       </section>
 
-      {/* Top risky + alerts row */}
-      <section aria-label="Risk and alerts">
+      <section aria-label="Security health and alerts">
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
           <ChartCard
             title="Endpoint Security Posture"
@@ -467,7 +486,7 @@ export default function OverviewPage() {
               <div className="h-64 w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart
-                    data={topRisky}
+                    data={lowestSecurityHealth}
                     layout="vertical"
                     margin={{ top: 4, right: 36, left: 8, bottom: 0 }}
                   >
@@ -511,17 +530,17 @@ export default function OverviewPage() {
                         "Security Health",
                       ]}
                     />
-                    <Bar dataKey="riskScore" radius={[0, 6, 6, 0]} barSize={18}>
-                      {topRisky.map((entry) => (
+                    <Bar dataKey="securityHealth" radius={[0, 6, 6, 0]} barSize={18}>
+                      {lowestSecurityHealth.map((entry) => (
                         <Cell
                           key={entry.hostname}
-                          fill={securityHealthScoreColor(entry.riskScore)
+                          fill={securityHealthScoreColor(entry.securityHealth)
                             .replace("text-", "oklch(var(--")
                             .concat("))")}
                         />
                       ))}
                       <LabelList
-                        dataKey="riskScore"
+                        dataKey="securityHealth"
                         position="right"
                         formatter={(v: number) => `${v}`}
                         style={{

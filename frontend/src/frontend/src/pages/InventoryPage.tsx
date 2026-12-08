@@ -23,13 +23,18 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { apiClient } from "@/lib/api-client";
+import { EndpointLoadError } from "@/components/EndpointLoadError";
+import { LastReportedData } from "@/components/LastReportedData";
+import { SecurityHealthBadge } from "@/components/SecurityHealthBadge";
+import { SECURITY_HEALTH_OPTIONS, securityHealthBand, securityHealthScore, type SecurityHealthBand } from "@/lib/security-health";
+import { displayedHealthReadings, isStaleReading, offlineHealthReport } from "@/lib/endpoint-readings";
+import { EndpointUsers } from "@/components/EndpointUsers";
 import {
   formatPercent,
   riskScoreColor,
-  securityHealthScoreBg,
   timeAgo,
 } from "@/lib/format";
-import type { DeviceType, EndpointStatus, OS, RiskLevel } from "@/lib/types";
+import type { DeviceType, EndpointStatus, OS } from "@/lib/types";
 import { useEndpoints } from "@/lib/useEndpoints";
 import { Link } from "@tanstack/react-router";
 import { jsPDF } from "jspdf";
@@ -53,7 +58,7 @@ type SortDir = "asc" | "desc";
 
 interface Filters {
   os: OS | "all";
-  risk: RiskLevel | "all";
+  risk: SecurityHealthBand | "all";
   firewall: "all" | "on" | "off";
   antivirus: "all" | "on" | "off";
   deviceType: DeviceType | "all";
@@ -78,22 +83,14 @@ const DEFAULT_FILTERS: Filters = {
 };
 
 const OS_OPTIONS: OS[] = ["Windows", "Linux", "macOS"];
-const RISK_OPTIONS: RiskLevel[] = ["low", "medium", "high"];
-
-function riskLabel(level: RiskLevel): string {
-  switch (level) {
-    case "low":
-      return "Low";
-    case "medium":
-      return "Medium";
-    case "high":
-      return "High";
-  }
+function securityHealthLabel(e: EndpointStatus): string {
+  const score = securityHealthScore(e);
+  return SECURITY_HEALTH_OPTIONS.find(({ value }) => value === securityHealthBand(score))?.label ?? "Unavailable";
 }
 
 function matchesFilters(e: EndpointStatus, f: Filters): boolean {
   if (f.os !== "all" && e.os !== f.os) return false;
-  if (f.risk !== "all" && e.audit.riskLevel !== f.risk) return false;
+  if (f.risk !== "all" && securityHealthBand(securityHealthScore(e)) !== f.risk) return false;
   if (f.firewall === "on" && !e.firewall_active) return false;
   if (f.firewall === "off" && e.firewall_active !== false) return false;
   if (f.antivirus === "on" && !e.antivirus_active) return false;
@@ -111,16 +108,16 @@ function matchesFilters(e: EndpointStatus, f: Filters): boolean {
   return true;
 }
 
-function sortValue(e: EndpointStatus, key: SortKey): number {
+function sortValue(e: EndpointStatus, key: SortKey): number | null {
   switch (key) {
     case "risk":
-      return e.audit.riskScore;
+      return securityHealthScore(e);
     case "lastSeen":
       return e.last_seen;
     case "cpu":
-      return e.cpu_percent ?? -1;
+      return displayedHealthReadings(e).cpu_percent ?? -1;
     case "memory":
-      return e.memory_percent ?? -1;
+      return displayedHealthReadings(e).memory_percent ?? -1;
   }
 }
 
@@ -132,8 +129,8 @@ function toCsv(endpoints: EndpointStatus[]): string {
     "MAC",
     "Health Score",
     "Health Status",
-    "Risk Score",
-    "Risk Level",
+    "Security Health",
+    "Security Health Category",
     "CPU Model",
     "CPU Cores",
     "RAM (GB)",
@@ -155,8 +152,8 @@ function toCsv(endpoints: EndpointStatus[]): string {
     e.mac_address,
     e.health_score == null ? e.health_status : String(e.health_score),
     e.health_status,
-    String(e.audit.riskScore),
-    riskLabel(e.audit.riskLevel),
+    String(securityHealthScore(e) ?? "Unavailable"),
+    securityHealthLabel(e),
     e.audit.hardware.cpuModel,
     String(e.audit.hardware.cpuCores),
     String(e.audit.hardware.ramGb),
@@ -216,7 +213,7 @@ function exportPdf(endpoints: EndpointStatus[]): void {
         "Healthy",
         "Warning",
         "Critical",
-        "High Risk",
+        "Critical Security Health",
         "WoL Enabled",
       ],
     ],
@@ -227,7 +224,7 @@ function exportPdf(endpoints: EndpointStatus[]): void {
         endpoints.filter((e) => e.health_status === "healthy").length,
         endpoints.filter((e) => e.health_status === "warning").length,
         endpoints.filter((e) => e.health_status === "critical").length,
-        endpoints.filter((e) => e.audit.riskLevel === "high").length,
+        endpoints.filter((e) => securityHealthBand(securityHealthScore(e)) === "critical").length,
         endpoints.filter((e) => e.wol_enabled === true).length,
       ],
     ],
@@ -304,7 +301,7 @@ function exportPdf(endpoints: EndpointStatus[]): void {
         "MAC",
         "Health",
         "Status",
-        "Risk",
+        "Security Health",
         "CPU %",
         "Mem %",
         "Disk %",
@@ -321,7 +318,7 @@ function exportPdf(endpoints: EndpointStatus[]): void {
       e.mac_address,
       e.health_score == null ? e.health_status : `${e.health_score}%`,
       e.health_status,
-      `${e.audit.riskScore} / ${riskLabel(e.audit.riskLevel)}`,
+      `${securityHealthScore(e) ?? "Unavailable"} / ${securityHealthLabel(e)}`,
       `${e.cpu_percent}%`,
       `${e.memory_percent}%`,
       `${e.audit.hardware.diskPercent}%`,
@@ -340,7 +337,7 @@ function exportPdf(endpoints: EndpointStatus[]): void {
 }
 
 export default function InventoryPage() {
-  const { endpoints, isRefreshing, refresh, error: endpointsError } = useEndpoints();
+  const { endpoints, isRefreshing, refresh, error: endpointsError, hasLoaded } = useEndpoints();
   const [search, setSearch] = useState("");
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS);
@@ -373,6 +370,8 @@ export default function InventoryPage() {
     return [...list].sort((a, b) => {
       const va = sortValue(a, sortKey);
       const vb = sortValue(b, sortKey);
+      if (va === null) return vb === null ? 0 : 1;
+      if (vb === null) return -1;
       return (va - vb) * dir;
     });
   }, [endpoints, search, filters, sortKey, sortDir]);
@@ -478,6 +477,8 @@ export default function InventoryPage() {
     );
   };
 
+  if (endpointsError && !hasLoaded) return <EndpointLoadError hasLoaded={false} retry={refresh} />;
+
   return (
     <div className="min-w-0 space-y-6">
       {/* Toolbar: search + export */}
@@ -539,11 +540,7 @@ export default function InventoryPage() {
           {fetchLatestNotice}
         </p>
       )}
-      {endpointsError && (
-        <p className="text-sm text-destructive" role="alert">
-          Endpoint data could not be refreshed. {endpointsError}
-        </p>
-      )}
+      {endpointsError && <EndpointLoadError hasLoaded={hasLoaded} retry={refresh} />}
 
       {/* Advanced filters */}
       <Collapsible
@@ -612,7 +609,7 @@ export default function InventoryPage() {
                   htmlFor="filter-risk"
                   className="text-xs font-medium text-muted-foreground"
                 >
-                  Risk level
+                  Security Health
                 </label>
                 <Select
                   value={filters.risk}
@@ -625,13 +622,12 @@ export default function InventoryPage() {
                     data-ocid="inventory.filter.risk"
                     className="w-full"
                   >
-                    <SelectValue placeholder="All risk" />
+                    <SelectValue placeholder="All Security Health" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="all">All risk levels</SelectItem>
-                    {RISK_OPTIONS.map((r) => (
-                      <SelectItem key={r} value={r}>
-                        {riskLabel(r)}
+                    {SECURITY_HEALTH_OPTIONS.map(({ value, label }) => (
+                      <SelectItem key={value} value={value}>
+                        {label}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -912,9 +908,9 @@ export default function InventoryPage() {
                 <TableHead className="text-center">OS</TableHead>
                 <TableHead className="text-center">Type</TableHead>
                 <TableHead className="text-center">IP</TableHead>
+                <TableHead className="text-center">Users</TableHead>
                 <TableHead className="text-center">CPU</TableHead>
                 <TableHead className="text-center">RAM</TableHead>
-                <TableHead className="text-center">Updates</TableHead>
                 <SortHeader
                   label="Security Health"
                   sortableKey="risk"
@@ -939,87 +935,75 @@ export default function InventoryPage() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {filtered.map((e, i) => (
-                <TableRow key={e.mac_address}>
-                  <TableCell>
-                    <Link
-                      to="/endpoints/$mac"
-                      params={{ mac: e.mac_address }}
-                      data-ocid={`inventory.row.${i + 1}.link`}
-                      className="font-mono text-sm font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
-                    >
-                      {e.hostname}
-                    </Link>
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant="secondary" className="font-medium">
-                      {e.os}
-                    </Badge>
-                  </TableCell>
-                  <TableCell>
-                    {e.device_type === "vm" ? (
-                      <Badge className="rounded-full border-transparent bg-purple-500/15 text-purple-600 dark:text-purple-400">
-                        VM
+              {filtered.map((e, i) => {
+                const readings = displayedHealthReadings(e);
+                const report = offlineHealthReport(e);
+                return (
+                  <TableRow key={e.mac_address}>
+                    <TableCell>
+                      <LastReportedData endpoint={e} />
+                      <Link
+                        to="/endpoints/$mac"
+                        params={{ mac: e.mac_address }}
+                        data-ocid={`inventory.row.${i + 1}.link`}
+                        className="font-mono text-sm font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
+                      >
+                        {e.hostname}
+                      </Link>
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant="secondary" className="font-medium">
+                        {e.os}
                       </Badge>
-                    ) : (
-                      <span className="text-xs text-muted-foreground">
-                        Physical
+                    </TableCell>
+                    <TableCell>
+                      {e.device_type === "vm" ? (
+                        <Badge className="rounded-full border-transparent bg-purple-500/15 text-purple-600 dark:text-purple-400">
+                          VM
+                        </Badge>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">
+                          Physical
+                        </span>
+                      )}
+                    </TableCell>
+                    <TableCell className="font-mono text-muted-foreground">
+                      {e.ip_address}
+                    </TableCell>
+                    <TableCell><EndpointUsers endpoint={e} /></TableCell>
+                    <TableCell>
+                      <span className="text-foreground">
+                        {e.audit.hardware.cpuCores} cores
                       </span>
-                    )}
-                  </TableCell>
-                  <TableCell className="font-mono text-muted-foreground">
-                    {e.ip_address}
-                  </TableCell>
-                  <TableCell>
-                    <span className="text-foreground">
-                      {e.audit.hardware.cpuCores} cores
-                    </span>
-                    <span className="block max-w-[10rem] truncate text-xs text-muted-foreground">
-                      {e.audit.hardware.cpuModel}
-                    </span>
-                  </TableCell>
-                  <TableCell className="text-foreground">
-                    {e.audit.hardware.ramGb} GB
-                  </TableCell>
-                  <TableCell>
-                    <span
-                      className={
-                        e.audit.pendingUpdates > 0
-                          ? "font-medium text-warning"
-                          : "text-muted-foreground"
-                      }
+                      <span className="block max-w-[10rem] truncate text-xs text-muted-foreground">
+                        {e.audit.hardware.cpuModel}
+                      </span>
+                    </TableCell>
+                    <TableCell className="text-foreground">
+                      {e.audit.hardware.ramGb} GB
+                    </TableCell>
+                    <TableCell>
+                      <SecurityHealthBadge score={securityHealthScore(e)} ocid={`inventory.row.${i + 1}.risk`} />
+                    </TableCell>
+                    <TableCell className="text-muted-foreground">
+                      {timeAgo(e.last_seen)}
+                    </TableCell>
+                    <TableCell
+                      className={`font-mono ${riskScoreColor(readings.cpu_percent ?? 0)}`}
                     >
-                      {e.audit.pendingUpdates}
-                    </span>
-                  </TableCell>
-                  <TableCell>
-                    <span
-                      data-ocid={`inventory.row.${i + 1}.risk`}
-                      className={`inline-flex min-w-[2.5rem] items-center justify-center rounded-full px-2 py-0.5 text-xs font-semibold ${securityHealthScoreBg(
-                        e.audit.riskScore,
-                      )}`}
+                      {isStaleReading(e, "cpu_percent") ? "Stale" : formatPercent(readings.cpu_percent)}
+                    </TableCell>
+                    <TableCell
+                      className={`font-mono ${riskScoreColor(readings.memory_percent ?? 0)}`}
                     >
-                      {e.audit.riskScore}
-                    </span>
-                  </TableCell>
-                  <TableCell className="text-muted-foreground">
-                    {timeAgo(e.last_seen)}
-                  </TableCell>
-                  <TableCell
-                    className={`font-mono ${riskScoreColor(e.cpu_percent ?? 0)}`}
-                  >
-                    {(e.metric_states?.cpu_percent ?? e.metrics_state) === "stale" ? "Stale" : formatPercent(e.cpu_percent)}
-                  </TableCell>
-                  <TableCell
-                    className={`font-mono ${riskScoreColor(e.memory_percent ?? 0)}`}
-                  >
-                    {(e.metric_states?.memory_percent ?? e.metrics_state) === "stale" ? "Stale" : formatPercent(e.memory_percent)}
-                  </TableCell>
-                  <TableCell className="font-mono text-muted-foreground">
-                    {formatPercent(e.audit.hardware.diskPercent)}
-                  </TableCell>
-                </TableRow>
-              ))}
+                      {isStaleReading(e, "memory_percent") ? "Stale" : formatPercent(readings.memory_percent)}
+                    </TableCell>
+                    <TableCell className="font-mono text-muted-foreground">
+                      {formatPercent(report ? report.disk_percent : e.audit.hardware.diskPercent)}
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
             </TableBody>
           </Table>
         )}

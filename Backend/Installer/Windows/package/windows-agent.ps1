@@ -748,7 +748,7 @@ function Set-ActivePackage([string]$Name) {
     Set-VerifiedVersion (Join-Path $DataDir 'active-version.txt') $Name
 }
 
-function Save-WindowsPackage([object]$Package, [object]$Settings, [string]$PackageRoot) {
+function Save-WindowsPackage([object]$Package, [object]$Settings, [string]$PackageRoot, [switch]$VersionScoped) {
     $targetVersion = [string]$Package.version
     if ($targetVersion -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid manifest version' }
     if ([string]$Package.signer_thumbprint -ne [string]$Settings.publisher_thumbprint) {
@@ -760,7 +760,9 @@ function Save-WindowsPackage([object]$Package, [object]$Settings, [string]$Packa
     try {
         foreach ($name in @('windows-agent.ps1','windows-audit.ps1','windows-version.txt','windows-integrity.ps1')) {
             $entry = $Package.files.PSObject.Properties[$name].Value
-            if ($entry.path -ne "/api/agent/windows/package/$name" -or $entry.sha256 -notmatch '^[0-9a-f]{64}$') {
+            $expectedPath = if ($VersionScoped) { "/api/agent/windows/releases/$targetVersion/$name" }
+                else { "/api/agent/windows/package/$name" }
+            if ($entry.path -cne $expectedPath -or $entry.sha256 -notmatch '^[0-9a-f]{64}$') {
                 throw 'Invalid package file in manifest'
             }
             $file = Join-Path $stage $name
@@ -812,6 +814,125 @@ function Save-WindowsPackage([object]$Package, [object]$Settings, [string]$Packa
     }
 }
 
+function Test-AutomaticReleaseOffer($Offer) {
+    $manifestBytes = [Convert]::FromBase64String([string]$Offer.envelope.manifest)
+    $certificateBytes = [Convert]::FromBase64String([string]$Offer.envelope.certificate)
+    $signature = [Convert]::FromBase64String([string]$Offer.envelope.signature)
+    $certificate = [Security.Cryptography.X509Certificates.X509Certificate2]::new($certificateBytes)
+    try {
+        if (-not $Config.publisher_thumbprint -or $certificate.Thumbprint -ne $Config.publisher_thumbprint) {
+            throw 'Release certificate differs from the configured publisher pin'
+        }
+        $publicKey = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($certificate)
+        try {
+            if (-not $publicKey -or -not $publicKey.VerifyData($manifestBytes, $signature,
+                [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)) {
+                throw 'Invalid release manifest signature'
+            }
+        } finally { if ($publicKey) { $publicKey.Dispose() } }
+    } finally { $certificate.Dispose() }
+
+    $signed = [Text.Encoding]::UTF8.GetString($manifestBytes) | ConvertFrom-Json
+    $package = $Offer.package
+    if ($signed.kind -cne 'EndpointSentinel.WindowsRelease.v1' -or
+        $signed.signer_thumbprint -ne $Config.publisher_thumbprint -or $signed.version -ne $package.version -or
+        [string]$signed.version -notmatch '^\d+\.\d+\.\d+$') {
+        throw 'Release manifest identity mismatch'
+    }
+    if (($Offer.operation -eq 'update' -and [version]$signed.version -le [version]$Version) -or
+        ($Offer.operation -eq 'rollback' -and [version]$signed.version -ge [version]$Version) -or
+        $Offer.operation -notin @('update','rollback')) {
+        throw 'Release version does not match the requested operation'
+    }
+    foreach ($name in @('windows-agent.ps1','windows-audit.ps1','windows-version.txt','windows-integrity.ps1')) {
+        $entry = $package.files.PSObject.Properties[$name].Value
+        if ($entry.sha256 -cne $signed.sha256.PSObject.Properties[$name].Value -or
+            $entry.path -cne "/api/agent/windows/releases/$($signed.version)/$name") {
+            throw 'Release package differs from the signed manifest'
+        }
+    }
+}
+
+function Test-CurrentPackage {
+    return (Get-Content -LiteralPath (Join-Path $DataDir 'active-version.txt') -Raw).Trim() -eq $Version
+}
+
+function Enter-VersionActivity($Gate, [int]$Milliseconds) {
+    try { return $Gate.WaitOne($Milliseconds) }
+    catch [Threading.AbandonedMutexException] { return $true }
+}
+
+function Invoke-VersionActivity([string]$Role, [scriptblock]$Work) {
+    $gate = [Threading.Mutex]::new($false, "Global\EndpointSentinel-VersionActivity-$Role")
+    $owned = $false
+    try {
+        $owned = Enter-VersionActivity $gate 30000
+        if (-not $owned) { throw 'Waiting for agent version activation' }
+        if (-not (Test-CurrentPackage)) { exit 10 }
+        & $Work
+    } finally {
+        if ($owned) { $gate.ReleaseMutex() }
+        $gate.Dispose()
+    }
+}
+
+function Write-UpdateTrial([string]$Target) {
+    $trialFile = Join-Path $DataDir 'pending-package.json'
+    $trial = @{ version = $Target; previous = $Version
+        deadline = [DateTimeOffset]::UtcNow.AddMinutes(4).ToUnixTimeSeconds() }
+    $temporary = "$trialFile.$PID.tmp"
+    [IO.File]::WriteAllText($temporary, (ConvertTo-Json -InputObject $trial -Compress))
+    if ([IO.File]::Exists($trialFile)) { [IO.File]::Replace($temporary,$trialFile,[NullString]::Value) }
+    else { [IO.File]::Move($temporary,$trialFile) }
+}
+
+function Invoke-AutomaticUpdate {
+    $updatePath = '/api/agent/windows/updates/'
+    $response = Invoke-AgentApi -Path $updatePath -Body @{ action = 'check' } -Attempts 1
+    $script:UpdateInterval = [math]::Max(60, [math]::Min(3600, [int]$response.interval_seconds))
+    $script:UpdateJitter = [math]::Max(0, [math]::Min(300, [int]$response.jitter_seconds))
+    $offer = $response.offer
+    if (-not $offer) { return }
+
+    $report = @{ assignment = [long]$offer.assignment; attempt = [int]$offer.attempt }
+    $audit = [Threading.Mutex]::new($false, 'Global\EndpointSentinel-VersionActivity-Audit')
+    $inventory = [Threading.Mutex]::new($false, 'Global\EndpointSentinel-VersionActivity-Inventory')
+    $ownsAudit = $false
+    $ownsInventory = $false
+    $failureReason = 'manifest_verification_failed'
+    try {
+        Test-AutomaticReleaseOffer $offer
+        $failureReason = 'package_staging_failed'
+        # Let long-running work proceed throughout the download.
+        $root = Split-Path -Parent $PSScriptRoot
+        $installed = Save-WindowsPackage $offer.package $Config $root -VersionScoped
+        Assert-RetainedPackage $PSScriptRoot $Version ([string]$Config.publisher_thumbprint)
+        $ownsAudit = Enter-VersionActivity $audit 0
+        if (-not $ownsAudit) { return }
+        $ownsInventory = Enter-VersionActivity $inventory 0
+        if (-not $ownsInventory -or -not (Test-CurrentPackage)) { return }
+        $failureReason = 'activation_failed'
+        $report.action = 'begin'
+        Invoke-AgentApi -Path $updatePath -Body $report -Attempts 1 | Out-Null
+        Write-UpdateTrial $installed
+        Set-ActivePackage $installed
+        Write-AgentLog "Activated update trial for $installed"
+    } catch {
+        Write-AgentLog "Automatic update failed ($(Format-CollectorError $_))"
+        $isPolicyRejection = $_.Exception.Response -and [int]$_.Exception.Response.StatusCode -in @(401,404,409)
+        if (-not $isPolicyRejection -and (Test-CurrentPackage)) {
+            $report.action = 'failed'
+            $report.reason = $failureReason
+            Invoke-AgentApi -Path $updatePath -Body $report -Attempts 1 | Out-Null
+        }
+    } finally {
+        if ($ownsInventory) { $inventory.ReleaseMutex() }
+        if ($ownsAudit) { $audit.ReleaseMutex() }
+        $inventory.Dispose()
+        $audit.Dispose()
+    }
+}
+
 function Invoke-Management {
     $hostname = [uri]::EscapeDataString($env:COMPUTERNAME)
     $response = Invoke-AgentApi -Path "/api/agent/commands/$hostname/"
@@ -832,20 +953,8 @@ function Invoke-Management {
         try {
             switch ($command.command) {
                 'update_scripts' {
-                    $manifest = Invoke-AgentApi -Path '/api/agent/manifest/'
-                    if ([version]$manifest.windows_package.version -gt [version]$Version) {
-                        $installed = Save-WindowsPackage $manifest.windows_package $Config (Split-Path -Parent $PSScriptRoot)
-                        Assert-RetainedPackage $PSScriptRoot $Version ([string]$Config.publisher_thumbprint)
-                        $trialFile = Join-Path $DataDir 'pending-package.json'
-                        $trial = @{ version = $installed; previous = $Version
-                            deadline = [DateTimeOffset]::UtcNow.AddMinutes(3).ToUnixTimeSeconds() }
-                        $temporary = "$trialFile.$PID.tmp"
-                        [IO.File]::WriteAllText($temporary, (ConvertTo-Json -InputObject $trial -Compress))
-                        if ([IO.File]::Exists($trialFile)) { [IO.File]::Replace($temporary,$trialFile,[NullString]::Value) }
-                        else { [IO.File]::Move($temporary,$trialFile) }
-                        Set-ActivePackage $installed
-                        $result.message = "Staged agent version $installed"
-                    } else { $result.message = "Agent version $Version is current" }
+                    $script:NextUpdateCheck = 0
+                    $result.message = 'Requested an immediate signed release check'
                 }
                 { $_ -in @('shutdown','restart') } {
                     $dispatch = @{ status = 'failed'; message = 'Dispatch was interrupted; verify the device state' }
@@ -929,17 +1038,30 @@ try {
         catch [Threading.AbandonedMutexException] { $owned = $true }
         if (-not $owned) { Write-AgentLog 'Existing task instance is running'; return }
         Write-AgentLog "Started agent version $Version"
-        if ($Mode -eq 'Audit') { Invoke-DailyAudit; return }
+        if ($Mode -eq 'Audit') { Invoke-VersionActivity Audit { Invoke-DailyAudit }; return }
         if ($Mode -eq 'Monitor') { Start-TelemetryMonitor; return }
         $interval = if ($Mode -eq 'Inventory') { 21600 } else { 30 }
         $clock = [Diagnostics.Stopwatch]::StartNew()
+        $script:UpdateInterval = 300
+        $script:UpdateJitter = 60
+        $script:NextUpdateCheck = Get-Random -Minimum 0 -Maximum 61
         $consecutiveFailures = 0
         do {
             $next = $clock.Elapsed.TotalSeconds + $interval
             try {
                 switch ($Mode) {
-                    'Inventory' { Send-Inventory }
-                    'Management' { Invoke-Management }
+                    'Inventory' { Invoke-VersionActivity Inventory { Send-Inventory } }
+                    'Management' {
+                        if ($clock.Elapsed.TotalSeconds -ge $script:NextUpdateCheck) {
+                            $script:NextUpdateCheck = $clock.Elapsed.TotalSeconds + $script:UpdateInterval
+                            try { Invoke-AutomaticUpdate }
+                            catch { Write-AgentLog "Update check failed ($(Format-CollectorError $_))" }
+                            $script:NextUpdateCheck = $clock.Elapsed.TotalSeconds + $script:UpdateInterval +
+                                (Get-Random -Minimum 0 -Maximum ($script:UpdateJitter + 1))
+                            if (-not (Test-CurrentPackage)) { exit 10 }
+                        }
+                        Invoke-Management
+                    }
                 }
                 $consecutiveFailures = 0
             } catch {

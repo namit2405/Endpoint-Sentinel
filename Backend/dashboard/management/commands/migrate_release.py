@@ -9,6 +9,8 @@ from django.db.migrations.recorder import MigrationRecorder
 
 TARGET = ("dashboard", "0026_endpoint_telemetry")
 FRESHNESS_TARGET = ("dashboard", "0027_endpoint_measurement_freshness")
+UPDATES_TARGET = ("dashboard", "0028_windows_agent_updates")
+RELEASES = {"0026": TARGET, "0027": FRESHNESS_TARGET, "0028": UPDATES_TARGET}
 
 
 class Command(BaseCommand):
@@ -16,7 +18,7 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("--expected-database", required=True)
-        parser.add_argument("--release", choices=("0026", "0027"), default="0026")
+        parser.add_argument("--release", choices=RELEASES, default="0026")
         parser.add_argument("--apply", action="store_true")
 
     def handle(self, *args, **options):
@@ -37,20 +39,20 @@ class Command(BaseCommand):
                 raise CommandError("Existing migration history is missing. Initialization is outside this procedure.")
             executor = MigrationExecutor(connection)
             executor.loader.check_consistent_history(connection)
-            target = FRESHNESS_TARGET if options["release"] == "0027" else TARGET
+            target = RELEASES[options["release"]]
             plan = executor.migration_plan(executor.loader.graph.leaf_nodes())
             if not plan:
                 self.stdout.write("All required migrations are already applied.")
                 return
             pending = [(item.app_label, item.name, backwards) for item, backwards in plan]
-            allowed = [(*target, False)]
-            if target == TARGET:
-                allowed.append((*FRESHNESS_TARGET, False))
-                if pending == [(*FRESHNESS_TARGET, False)]:
-                    self.stdout.write("0026 is already applied. 0027 requires separate authorization.")
-                    return
-            if pending != allowed and pending != [(*target, False)]:
+            known = [(*item, False) for item in RELEASES.values() if item not in executor.loader.applied_migrations]
+            if pending != known:
                 raise CommandError(f"Pending migration plan is outside the approved forward-only {options['release']} migration.")
+            if target in executor.loader.applied_migrations:
+                self.stdout.write(f"{options['release']} is already applied. Later migrations require separate authorization.")
+                return
+            if pending[0] != (*target, False):
+                raise CommandError("Apply the earlier pending migration with separate approval first.")
             self.stdout.write(f"Approved migration target is {'.'.join(target)}.")
             if options["apply"]:
                 call_command("migrate", *target, interactive=False, verbosity=options["verbosity"])

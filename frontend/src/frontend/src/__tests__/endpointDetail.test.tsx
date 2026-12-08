@@ -1,6 +1,6 @@
 import { renderApp } from "@/test/renderApp";
 import { labFetch } from "@/test/authMock";
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 async function openDetail(hostname: string) {
@@ -12,6 +12,30 @@ async function openDetail(hostname: string) {
 }
 
 describe("Endpoint Detail page", () => {
+  it("combines process usage and reveals PIDs only in the expanded breakdown", async () => {
+    const { user } = await openDetail("ws-fin-01");
+    const search = screen.getByPlaceholderText("Search by process name…");
+    await user.type(search, "google chrome");
+
+    const toggle = screen.getByRole("button", { name: "Google Chrome, 3 instances" });
+    const row = within(toggle.closest("tr")!);
+    expect(row.getByText("3.75% (partial)")).toBeInTheDocument();
+    expect(row.getByText("216.8 MB")).toBeInTheDocument();
+    expect(screen.queryByRole("columnheader", { name: "PID" })).not.toBeInTheDocument();
+
+    await user.click(toggle);
+    const breakdown = within(screen.getByRole("table", { name: "Google Chrome instance breakdown" }));
+    expect(breakdown.getByRole("row", { name: "552 1.25% 110.5 MB" })).toBeInTheDocument();
+    expect(breakdown.getByRole("row", { name: "7900 2.5% 47.2 MB" })).toBeInTheDocument();
+    expect(breakdown.getByRole("row", { name: "8136 Unavailable 59.1 MB" })).toBeInTheDocument();
+    await user.click(toggle);
+    expect(screen.queryByRole("columnheader", { name: "PID" })).not.toBeInTheDocument();
+    await user.clear(search);
+    const idle = within(screen.getByRole("button", { name: "svchost, 1 instance" }).closest("tr")!);
+    expect(idle.getByText("0%")).toBeInTheDocument();
+    expect(idle.getByText("0 MB")).toBeInTheDocument();
+  });
+
   it("renders the header with hostname, OS badge, IP, MAC, and download button", async () => {
     await openDetail("srv-web-01");
 

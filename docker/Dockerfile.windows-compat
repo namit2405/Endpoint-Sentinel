@@ -1,0 +1,13 @@
+# Assemble a rollout backend using the reviewed, signed 2.1.2 enrollment baseline.
+ARG BASELINE_IMAGE
+ARG CANDIDATE_IMAGE
+FROM ${BASELINE_IMAGE} AS baseline
+FROM ${CANDIDATE_IMAGE}
+ARG BASELINE_CATALOG_SHA256
+ARG BASELINE_BOOTSTRAP_SHA256
+COPY --from=baseline /app/Backend/Installer/Windows/package/ /app/Backend/Installer/Windows/package/
+COPY --from=baseline /app/Backend/Installer/Windows/install_endpoint_agent.ps1 /app/Backend/Installer/Windows/install_endpoint_agent.ps1
+COPY --from=baseline /app/Backend/Installer/Windows/windows_audit.ps1 /app/Backend/Installer/Windows/windows_audit.ps1
+RUN test -n "$BASELINE_CATALOG_SHA256" && test -n "$BASELINE_BOOTSTRAP_SHA256" \
+    && printf '%s  %s\n' "$BASELINE_BOOTSTRAP_SHA256" /app/Backend/Installer/Windows/install_endpoint_agent.ps1 | sha256sum -c - \
+    && BASELINE_CATALOG_SHA256="$BASELINE_CATALOG_SHA256" python -c 'import os; from dashboard.package_catalog import verified_catalog; assert verified_catalog(os.environ["BASELINE_CATALOG_SHA256"])["version"] == "2.1.2"'

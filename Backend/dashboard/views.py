@@ -32,12 +32,13 @@ from rest_framework.permissions import IsAuthenticated
 from .models import EndpointDevice, EndpointReport, EndpointStatus, EndpointCommand, PowerActionLog
 from .api_views import _scope_reports, _scope_statuses
 from .agent_telemetry import PRESENCE_EPOCH, device_authorized, ingest, legacy_authorized, object_body, resolve_device
-from .health import current_health, fresh_value
-from .presence import ONLINE_AGE, presence_at
+from .health import DASHBOARD_FIELDS, LAST_COMPLETE_HEALTH, assess_health, fresh_value, observed_at, utilization_averages
+from .presence import presence_at
 from .windows_package import request_device, windows_package_enabled, windows_package_manifest
 from .package_catalog import PackageIntegrityError
 from .risk import calculate, DEDUCTIONS
 from .services.power import normalize_mac, send_wol
+from . import windows_updates
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
@@ -95,12 +96,15 @@ def endpoints_status(request):
         ).filter(readiness_rank__lte=3).order_by(field, "readiness_rank")
         for report in ranked:
             grouped.setdefault(getattr(report, field), []).append(report)
+    averages = utilization_averages([ep.pk for ep in statuses if presence_at(ep.last_seen, _now) != "offline"], _now)
     for ep in statuses:
         delta = _now - ep.last_seen
         secs = int(delta.total_seconds())
 
         status = presence_at(ep.last_seen, _now)
-        health_score, health_status = current_health(ep, _now)
+        selected = by_device.get(ep.endpoint_device_id, []) if ep.endpoint_device_id else by_mac.get(ep.mac_address, [])
+        latest_report = selected[0] if selected else None
+        health = assess_health(ep, _now, latest_report, averages.get(ep.pk)) if status != "offline" else None
         readings = {
             name: fresh_value(ep, name, _now)
             for name in ("cpu_percent", "memory_percent", "disk_percent", "uptime_seconds",
@@ -108,6 +112,25 @@ def endpoints_status(request):
                          "antivirus_active", "firewall_products", "antivirus_products",
                          "disk_details", "running_apps")
         }
+        last_reported_health = None
+        sample_at = ep.health_sample_at or ep.last_health_check
+        if status == "offline" and sample_at is not None:
+            recorded = (ep.telemetry_observed_at or {}).get(LAST_COMPLETE_HEALTH)
+            if not recorded:
+                evaluated_at = ep.last_health_check or sample_at
+                prior_audit = next((report for report in selected if report.report_date <= evaluated_at), None)
+                recorded = assess_health(ep, evaluated_at, prior_audit)
+            timestamps = {name: observed_at(ep, name) for name in DASHBOARD_FIELDS}
+            last_reported_health = {
+                "sample_at": sample_at.isoformat(),
+                "health_score": recorded["score"],
+                "health_status": recorded["status"],
+                "breakdown": recorded,
+                "observed_at": {name: stamp.isoformat() for name, stamp in timestamps.items() if stamp},
+                **{
+                    name: getattr(ep, name) if timestamps[name] else None for name in DASHBOARD_FIELDS
+                },
+            }
 
         if secs < 60:
             last_seen_str = f"{secs} sec ago"
@@ -124,11 +147,14 @@ def endpoints_status(request):
             "os": ep.os,
             "ip_address": str(ep.ip_address) if ep.ip_address else None,
             "username": ep.username,
+            "last_active_user": (ep.telemetry_observed_at or {}).get("last_active_user") or ep.username or None,
             "agent_version": ep.agent_version,
             "last_seen": ep.last_seen.isoformat(),
             "last_seen_display": last_seen_str,
-            "health_score": health_score,
-            "health_status": health_status,
+            "health_score": health["score"] if health else None,
+            "health_status": health["status"] if health else "unknown",
+            "health_breakdown": health,
+            "last_reported_health": last_reported_health,
             **readings,
             "metric_states": {
                 name: "fresh" if value is not None else "stale" if getattr(ep, name) is not None
@@ -144,9 +170,7 @@ def endpoints_status(request):
             "installed_apps": ep.installed_apps if ep.installed_apps else [],
         })
 
-        selected = by_device.get(ep.endpoint_device_id, []) if ep.endpoint_device_id else by_mac.get(ep.mac_address, [])
         if selected:
-            latest_report = selected[0]
             report_data = {
                 field: getattr(latest_report, field)
                 for field in (
@@ -264,6 +288,11 @@ def agent_fetch_commands(request, hostname):
         return JsonResponse({"commands": [], "ready": False})
 
     with transaction.atomic():
+        if (windows_updates.enabled() and endpoint.endpoint_device_id
+                and request.headers.get("X-Agent-Version") == windows_updates.LEGACY):
+            device = EndpointDevice.objects.select_for_update().get(pk=endpoint.endpoint_device_id)
+            if device.company_id and device_authorized(request, device, device_only=True) and windows_package_enabled(device):
+                windows_updates.offer_bridge(device, endpoint, now())
         retryable = Q(command="update_scripts")
         if endpoint.endpoint_device and endpoint.endpoint_device.agent_enforced_at:
             retryable = Q()
@@ -295,9 +324,16 @@ def agent_report_command_result(request, command_id):
             raise ValueError("Invalid command result")
     except ValueError as exc:
         return JsonResponse({"error": str(exc)}, status=400)
-    EndpointCommand.objects.filter(pk=command_id, status="delivered").update(
-        status=status, result_message=message[:2000], completed_at=now(),
-    )
+    with transaction.atomic():
+        finished = now()
+        if (windows_updates.enabled() and command.endpoint.endpoint_device_id
+                and command.command == "update_scripts"):
+            device = EndpointDevice.objects.select_for_update().get(pk=command.endpoint.endpoint_device_id)
+            if device_authorized(request, device, device_only=True):
+                windows_updates.record_bridge_result(device, command_id, status, finished)
+        EndpointCommand.objects.filter(pk=command_id, status="delivered").update(
+            status=status, result_message=message[:2000], completed_at=finished,
+        )
     return JsonResponse({"status": "ok"})
 
 
@@ -498,9 +534,11 @@ def agent_manifest(request):
         return JsonResponse({"error": "Unauthorized"}, status=401)
 
     package = None
-    if device is not None and request.headers.get("X-Agent-Version") and windows_package_enabled():
+    if device is not None and request.headers.get("X-Agent-Version") and windows_package_enabled(device):
         try:
-            package = windows_package_manifest()
+            bridge = (windows_updates.bridge_for_device(device)
+                      if request.headers["X-Agent-Version"] == windows_updates.LEGACY else None)
+            package = windows_updates.public_manifest(bridge.release, alias=True) if bridge else windows_package_manifest()
         except PackageIntegrityError:
             return JsonResponse({"error": "Windows release failed integrity validation"}, status=503)
     version = getattr(settings, 'AGENT_CURRENT_VERSION', '1.4')
@@ -580,10 +618,8 @@ def update_scripts_all(request):
     POST /api/endpoints/update-scripts/all/
     Queue an update_scripts command for every currently online endpoint.
     """
-    from django.utils import timezone
-    from datetime import timedelta
-
-    cutoff = timezone.now() - ONLINE_AGE
+    # Preserve the stricter heartbeat window for bulk management commands.
+    cutoff = now() - timedelta(minutes=1)
     online_endpoints = _management_endpoints(request).filter(last_seen__gte=cutoff)
 
     queued = []

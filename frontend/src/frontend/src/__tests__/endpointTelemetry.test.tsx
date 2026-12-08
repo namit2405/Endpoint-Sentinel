@@ -73,8 +73,9 @@ describe("endpoint telemetry", () => {
   it("derives presence from heartbeat age", () => {
     const now = Date.now();
     expect(connectionStatus(now - 60_000, now)).toBe("online");
-    expect(connectionStatus(now - 60_001, now)).toBe("warning");
-    expect(connectionStatus(now - 120_001, now)).toBe("offline");
+    expect(connectionStatus(now - 120_001, now)).toBe("online");
+    expect(connectionStatus(now - 180_000, now)).toBe("online");
+    expect(connectionStatus(now - 180_001, now)).toBe("offline");
   });
 
   it("plots recorded values and excludes missing values from averages", async () => {

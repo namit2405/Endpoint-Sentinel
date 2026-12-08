@@ -5,10 +5,12 @@ Database: SQLite (local development)
 Storage: Filebase S3-compatible (audit reports)
 """
 import logging
+import json
 import os
 import re
 from pathlib import Path
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from django.core.exceptions import ImproperlyConfigured
 from decouple import Config, Csv, RepositoryEnv, config as default_config
@@ -222,9 +224,44 @@ B2_IMPORT_INTERVAL_SECONDS = config("B2_IMPORT_INTERVAL_SECONDS", default=60, ca
 METRICS_RETENTION_DAYS = config("METRICS_RETENTION_DAYS", default=0, cast=int)
 METRICS_CLEANUP_BATCH_SIZE = config("METRICS_CLEANUP_BATCH_SIZE", default=1000, cast=int)
 WINDOWS_PACKAGE_SIGNER_THUMBPRINT = config("WINDOWS_PACKAGE_SIGNER_THUMBPRINT", default="").upper()
+WINDOWS_PILOT_DEVICE_ID = config("WINDOWS_PILOT_DEVICE_ID", default="")
+WINDOWS_PILOT_ACTIVATION_ID = config("WINDOWS_PILOT_ACTIVATION_ID", default=0, cast=int)
+WINDOWS_PILOT_CATALOG_SHA256 = config("WINDOWS_PILOT_CATALOG_SHA256", default="").lower()
+WINDOWS_ROLLOUT_COMPANY_ID = config("WINDOWS_ROLLOUT_COMPANY_ID", default=0, cast=int)
+WINDOWS_ROLLOUT_ACTIVATIONS = config("WINDOWS_ROLLOUT_ACTIVATIONS", default="{}", cast=json.loads)
+WINDOWS_AGENT_UPDATES_ENABLED = config("WINDOWS_AGENT_UPDATES_ENABLED", default=False, cast=bool)
+ENDPOINT_SENTINEL_BACKEND_VERSION = config("ENDPOINT_SENTINEL_BACKEND_VERSION", default="development")
 
 if WINDOWS_PACKAGE_SIGNER_THUMBPRINT and not re.fullmatch(r"[0-9A-F]{40}", WINDOWS_PACKAGE_SIGNER_THUMBPRINT):
     raise ImproperlyConfigured("Invalid Windows package publisher certificate pin")
+if any((WINDOWS_PILOT_DEVICE_ID, WINDOWS_PILOT_ACTIVATION_ID, WINDOWS_PILOT_CATALOG_SHA256)):
+    try:
+        WINDOWS_PILOT_DEVICE_ID = str(UUID(WINDOWS_PILOT_DEVICE_ID))
+    except ValueError as exc:
+        raise ImproperlyConfigured("Windows pilot requires a valid device UUID") from exc
+    if (not 0 < WINDOWS_PILOT_ACTIVATION_ID <= 2**63 - 1
+            or not re.fullmatch(r"[0-9a-f]{64}", WINDOWS_PILOT_CATALOG_SHA256)
+            or not WINDOWS_PACKAGE_SIGNER_THUMBPRINT):
+        raise ImproperlyConfigured("Windows pilot requires an activation, approved catalog digest and publisher pin")
+if WINDOWS_ROLLOUT_COMPANY_ID or WINDOWS_ROLLOUT_ACTIVATIONS != {}:
+    if (not WINDOWS_PILOT_DEVICE_ID or not 0 < WINDOWS_ROLLOUT_COMPANY_ID <= 2**63 - 1
+            or not isinstance(WINDOWS_ROLLOUT_ACTIVATIONS, dict)
+            or not 1 <= len(WINDOWS_ROLLOUT_ACTIVATIONS) <= 4):
+        raise ImproperlyConfigured("Windows rollout requires the existing pilot and one to four company device assignments")
+    try:
+        canonical_ids = {str(UUID(device_id)) for device_id in WINDOWS_ROLLOUT_ACTIVATIONS}
+    except ValueError as exc:
+        raise ImproperlyConfigured("Invalid Windows rollout device UUID") from exc
+    activation_ids = set()
+    for activation_id in WINDOWS_ROLLOUT_ACTIVATIONS.values():
+        if type(activation_id) is not int or not 0 < activation_id <= 2**63 - 1:
+            raise ImproperlyConfigured("Invalid Windows rollout activation ID")
+        activation_ids.add(activation_id)
+    if (canonical_ids != set(WINDOWS_ROLLOUT_ACTIVATIONS)
+            or WINDOWS_PILOT_DEVICE_ID in canonical_ids
+            or WINDOWS_PILOT_ACTIVATION_ID in activation_ids
+            or len(activation_ids) != len(canonical_ids)):
+        raise ImproperlyConfigured("Windows rollout identities must be canonical and distinct from each other and the pilot")
 if not 30 <= B2_IMPORT_INTERVAL_SECONDS <= 86400:
     raise ImproperlyConfigured("B2_IMPORT_INTERVAL_SECONDS must be between 30 and 86400")
 if not 0 <= METRICS_RETENTION_DAYS <= 3650 or not 1 <= METRICS_CLEANUP_BATCH_SIZE <= 5000:

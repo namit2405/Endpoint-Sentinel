@@ -1,4 +1,6 @@
 import { connectionStatus } from "@/lib/format";
+import { LastReportedData } from "@/components/LastReportedData";
+import { displayedHealthReadings, isStaleReading, offlineHealthReport } from "@/lib/endpoint-readings";
 import { MetricsChart } from "@/components/MetricsChart";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -66,7 +68,6 @@ const METRIC_ICON: Record<MetricKey, React.ReactNode> = {
 
 const STATUS_LABEL: Record<ConnectionStatus, string> = {
   online: "Online",
-  warning: "Warning",
   offline: "Offline",
 };
 
@@ -195,11 +196,11 @@ function sortValue(e: EndpointStatus, key: SortKey): string | number | null {
     case "hostname":
       return e.hostname;
     case "cpu":
-      return e.cpu_percent;
+      return displayedHealthReadings(e).cpu_percent;
     case "memory":
-      return e.memory_percent;
+      return displayedHealthReadings(e).memory_percent;
     case "disk":
-      return e.disk_percent;
+      return displayedHealthReadings(e).disk_percent;
   }
 }
 
@@ -318,6 +319,7 @@ export default function LiveMonitoring() {
     onlineTrend,
     alerts,
     isRefreshing,
+    hasLoaded,
     lastRefreshed,
     refresh,
     error,
@@ -327,7 +329,7 @@ export default function LiveMonitoring() {
   const [sortKey, setSortKey] = useState<SortKey>("hostname");
   const [sortDir, setSortDir] = useState<SortDir>("asc");
 
-  const loading = endpoints.length === 0;
+  const loading = !hasLoaded;
 
   const sorted = useMemo(() => {
     const dir = sortDir === "asc" ? 1 : -1;
@@ -459,7 +461,9 @@ export default function LiveMonitoring() {
                 <h2 className="font-display text-base font-bold text-foreground">
                   Unable to load live metrics
                 </h2>
-                <p className="mt-1 text-sm text-muted-foreground">{error}</p>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  {hasLoaded ? "Showing the last successful refresh." : error}
+                </p>
               </div>
             </div>
             <Button
@@ -553,7 +557,7 @@ export default function LiveMonitoring() {
               Endpoint Status
             </CardTitle>
             <span className="text-sm text-muted-foreground">
-              {endpoints.length} endpoints
+              {hasLoaded ? `${endpoints.length} endpoints` : error ? "Endpoint data unavailable" : "Loading endpoints…"}
             </span>
           </CardHeader>
           <CardContent className="p-0">
@@ -587,6 +591,8 @@ export default function LiveMonitoring() {
                       )
                     : sorted.map((e, i) => {
                         const status = connectionStatus(e.last_seen);
+                        const readings = displayedHealthReadings(e);
+                        const report = offlineHealthReport(e);
                         return (
                           <TableRow
                             key={e.mac_address}
@@ -603,18 +609,19 @@ export default function LiveMonitoring() {
                             data-ocid={`live_monitoring.row.${i + 1}`}
                           >
                             <TableCell>
+                              <LastReportedData endpoint={e} />
                               <span className="font-mono text-sm font-semibold text-foreground">
                                 {e.hostname}
                               </span>
                             </TableCell>
                             <TableCell>
-                              <MetricCell value={e.cpu_percent} stale={(e.metric_states?.cpu_percent ?? e.metrics_state) === "stale"} />
+                              <MetricCell value={readings.cpu_percent} stale={isStaleReading(e, "cpu_percent")} />
                             </TableCell>
                             <TableCell>
-                              <MetricCell value={e.memory_percent} stale={(e.metric_states?.memory_percent ?? e.metrics_state) === "stale"} />
+                              <MetricCell value={readings.memory_percent} stale={isStaleReading(e, "memory_percent")} />
                             </TableCell>
                             <TableCell>
-                              <MetricCell value={e.disk_percent} stale={(e.metric_states?.disk_percent ?? e.metrics_state) === "stale"} />
+                              <MetricCell value={readings.disk_percent} stale={isStaleReading(e, "disk_percent")} />
                             </TableCell>
                             <TableCell>
                               <Badge
@@ -634,7 +641,7 @@ export default function LiveMonitoring() {
                               </Badge>
                             </TableCell>
                             <TableCell className="whitespace-nowrap text-right font-mono text-xs text-muted-foreground">
-                              {timeAgo(e.last_seen)}
+                              {timeAgo(report ? Date.parse(report.sample_at) : e.last_seen)}
                             </TableCell>
                           </TableRow>
                         );

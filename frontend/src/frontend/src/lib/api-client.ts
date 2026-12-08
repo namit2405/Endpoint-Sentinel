@@ -3,7 +3,8 @@
  * Handles all communication with the Endpoint Sentinel backend.
  */
 
-import { getStoredAccountType, getStoredToken } from "./auth";
+import { getStoredAccountType, getStoredToken, rejectStoredSession } from "./auth";
+import type { AgentUpdatesState } from "@/pages/AgentUpdatesPage";
 import type {
   DashboardSummary,
   EndpointStatus,
@@ -23,66 +24,46 @@ interface ApiResponse<T> {
 }
 
 class APIClient {
-  private baseUrl: string;
-  private token: string | null = null;
+  constructor(private baseUrl: string) {}
 
-  constructor(baseUrl: string) {
-    this.baseUrl = baseUrl;
-    // Try to load token from storage
-    try {
-      this.token = window.localStorage.getItem("sentinel.auth.token");
-    } catch {
-      // Storage not available
-    }
-  }
-
-  setToken(token: string | null) {
-    this.token = token;
-  }
-
-  private getHeaders(): Record<string, string> {
+  private async authenticatedFetch(endpoint: string, options: RequestInit = {}): Promise<Response> {
+    const token = getStoredToken();
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
     };
-    this.token = getStoredToken();
-    if (this.token) {
-      headers["Authorization"] = `Token ${this.token}`;
+    if (token) {
+      headers["Authorization"] = `Token ${token}`;
     }
     const accountType = getStoredAccountType();
     if (accountType) {
       headers["X-Account-Type"] = accountType;
     }
-    return headers;
-  }
-
-  private async request<T>(
-    endpoint: string,
-    options: RequestInit = {},
-  ): Promise<T> {
-    const url = `${this.baseUrl}${endpoint}`;
-    const response = await fetch(url, {
+    const response = await fetch(`${this.baseUrl}${endpoint}`, {
       ...options,
       headers: {
-        ...this.getHeaders(),
+        ...headers,
         ...options.headers,
       },
     });
 
-    if (!response.ok) {
-      throw new Error(`API Error: ${response.statusText}`);
+    if (response.status === 401 && token) {
+      rejectStoredSession(token);
     }
+    if (!response.ok) {
+      throw new Error(`API error (${response.status})${response.statusText ? `: ${response.statusText}` : ""}`);
+    }
+    return response;
+  }
 
+  private async request<T>(endpoint: string, options?: RequestInit): Promise<T> {
+    const response = await this.authenticatedFetch(endpoint, options);
     return response.json();
   }
 
   async downloadAuditReport(reportId: number): Promise<Blob> {
-    const response = await fetch(
-      `${this.baseUrl}/api/dashboard/machine/${reportId}/download/`,
-      { headers: this.getHeaders() },
+    const response = await this.authenticatedFetch(
+      `/api/dashboard/machine/${reportId}/download/`,
     );
-    if (!response.ok) {
-      throw new Error(`API Error: ${response.statusText}`);
-    }
     return response.blob();
   }
 
@@ -306,7 +287,7 @@ class APIClient {
   }
 
   // ── Endpoint Status (Live) ──────────────────────────────────────────
-  async getEndpointStatus(): Promise<{
+  async getEndpointStatus(signal?: AbortSignal): Promise<{
     endpoints: Array<{
       id: number;
       hostname: string;
@@ -325,7 +306,7 @@ class APIClient {
     timestamp: string;
     count: number;
   }> {
-    return this.request("/api/endpoints/status/");
+    return this.request("/api/endpoints/status/", { signal });
   }
 
   async fetchLatestReports(): Promise<{ status: "ok" | "skipped"; message: string }> {
@@ -358,6 +339,16 @@ class APIClient {
     endpoints: Array<{ hostname: string; command_id: number }>;
   }> {
     return this.request("/api/endpoints/update-scripts/all/", { method: "POST" });
+  }
+
+  getAgentUpdates(): Promise<AgentUpdatesState> {
+    return this.request("/api/dashboard/agent-updates/");
+  }
+
+  changeAgentUpdates(data: Record<string, unknown>): Promise<{ status: string }> {
+    return this.request("/api/dashboard/agent-updates/", {
+      method: "POST", body: JSON.stringify(data),
+    });
   }
 
   // ── WatchGuard Cloud ────────────────────────────────────────────────

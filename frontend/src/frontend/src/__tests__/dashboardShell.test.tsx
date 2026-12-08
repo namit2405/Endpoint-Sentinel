@@ -16,7 +16,7 @@ describe("Dashboard shell chrome", () => {
       await screen.findByRole("heading", { name: "Overview" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByText("Executive summary of fleet health and risk"),
+      screen.getByText("Executive summary of fleet health and security"),
     ).toBeInTheDocument();
 
     await navigateTo("Current Status");
@@ -48,7 +48,7 @@ describe("Dashboard shell chrome", () => {
       screen.getAllByRole("heading", { name: "Global Search" }).length,
     ).toBeGreaterThan(0);
     expect(
-      screen.getByText("Search across hostname, IP, MAC, and risk"),
+      screen.getByText("Search across hostname, IP, MAC, and security health"),
     ).toBeInTheDocument();
   });
 

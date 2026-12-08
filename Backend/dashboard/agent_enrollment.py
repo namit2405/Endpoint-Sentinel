@@ -19,9 +19,10 @@ from django.views.decorators.http import require_POST
 from .agent_telemetry import bearer_token, device_authorized, matching_mac, object_body, read_text, resolve_device, token_digest
 from .models import EndpointDevice, EndpointStatus, License, LicenseDeviceRecord, LicenseUsageLog
 from .services.power import normalize_mac
-from .presence import OFFLINE_AGE
+from .health import TELEMETRY_MAX_AGE
 from .api_views import _account_type
-from .windows_package import windows_package_enabled
+from .package_catalog import PackageIntegrityError
+from .windows_package import WINDOWS_PILOT_VERSION, windows_package_enabled, windows_release_catalog
 
 
 @csrf_exempt
@@ -32,7 +33,8 @@ def enroll_windows(request):
     supplied = bearer_token(request)
     if not supplied or not key or not compare_digest(token_digest(supplied), token_digest(key)):
         return JsonResponse({"error": "Unauthorized"}, status=401)
-    if not windows_package_enabled():
+    production = settings.ENDPOINT_SENTINEL_PRODUCTION
+    if production and not settings.WINDOWS_PILOT_DEVICE_ID:
         return JsonResponse({"error": "Windows enrollment is paused for this production release"}, status=503)
     try:
         data = object_body(request)
@@ -47,13 +49,17 @@ def enroll_windows(request):
         recover = data.get("existing_install") is True
     except (ValueError, UnicodeError) as exc:
         return JsonResponse({"error": str(exc)}, status=400)
+    if production and not (recover and proposed_mac):
+        return JsonResponse({"error": "The Windows pilot requires an existing device and its registered MAC"}, status=403)
 
     try:
         with transaction.atomic():
             license_obj = License.objects.select_for_update().filter(license_key=key).first()
             if not license_obj or not license_obj.is_valid():
                 return JsonResponse({"error": "Invalid license"}, status=403)
-            records = LicenseDeviceRecord.objects.filter(license=license_obj, deactivated_at__isnull=True)
+            records = LicenseDeviceRecord.objects.select_for_update(of=("self",)).filter(
+                license=license_obj, deactivated_at__isnull=True,
+            )
             if recover and not proposed_mac:
                 previous_macs = EndpointStatus.objects.filter(hostname__iexact=hostname).values("mac_address")
                 matches = list(records.filter(
@@ -86,6 +92,10 @@ def enroll_windows(request):
                 return JsonResponse({"error": "Ambiguous endpoint MAC identity"}, status=409)
             endpoint = endpoints[0] if endpoints else None
             device = resolve_device(proposed_mac, lock=True)
+            if production:
+                if not activation or not windows_package_enabled(device, activation):
+                    return JsonResponse({"error": "Device and activation are outside the Windows pilot"}, status=403)
+                windows_release_catalog()
             if device is None:
                 identity = (activation.mac_address if activation else None) or (
                     endpoint.mac_address if endpoint else proposed_mac
@@ -121,6 +131,8 @@ def enroll_windows(request):
         return JsonResponse({"status": "ok", "mac_address": device.mac_address})
     except (IntegrityError, ValueError):
         return JsonResponse({"error": "Device identity could not be enrolled"}, status=409)
+    except PackageIntegrityError:
+        return JsonResponse({"error": "Windows pilot package failed integrity validation"}, status=503)
 
 
 @csrf_exempt
@@ -139,15 +151,24 @@ def confirm_windows(request):
         if device is None or not device_authorized(request, device, device_only=True):
             return JsonResponse({"error": "Unauthorized"}, status=401)
         if device.agent_enforced_at is None:
-            if not windows_package_enabled():
+            if not windows_package_enabled(device):
                 return JsonResponse({"error": "Windows enrollment is paused for this production release"}, status=503)
+            if settings.ENDPOINT_SENTINEL_PRODUCTION:
+                try:
+                    windows_release_catalog()
+                except PackageIntegrityError:
+                    return JsonResponse({"error": "Windows pilot package failed integrity validation"}, status=503)
             endpoint = EndpointStatus.objects.filter(
-                endpoint_device=device, agent_version__startswith="2.",
-                last_seen__gte=now() - OFFLINE_AGE,
-            ).first()
+                endpoint_device=device,
+                last_seen__gte=now() - TELEMETRY_MAX_AGE,
+            )
+            if settings.ENDPOINT_SENTINEL_PRODUCTION:
+                endpoint = endpoint.filter(agent_version=WINDOWS_PILOT_VERSION).first()
+            else:
+                endpoint = endpoint.filter(agent_version__startswith="2.").first()
             observed = (endpoint.telemetry_observed_at or {}) if endpoint else {}
             validated = parse_datetime(observed["validated_at"]) if observed.get("validated_at") else None
-            if not (endpoint and validated and validated >= now() - OFFLINE_AGE
+            if not (endpoint and validated and validated >= now() - TELEMETRY_MAX_AGE
                     and observed.get("validated_version") == endpoint.agent_version):
                 return JsonResponse({"error": "Recent device-authenticated telemetry is required"}, status=409)
             device.agent_enforced_at = now()

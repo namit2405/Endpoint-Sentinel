@@ -54,19 +54,52 @@ export interface RawData {
   installed_packages_count?: number;
 }
 
-export type HealthStatus = "healthy" | "warning" | "critical" | "unknown" | "incomplete" | "stale";
+export type ScoredHealthStatus = "healthy" | "warning" | "critical";
+export type HealthStatus = ScoredHealthStatus | "unknown" | "incomplete" | "stale";
+export type HealthCategory = ScoredHealthStatus | "unscored";
+export type EndpointHealthGroup = HealthCategory | `offline-${HealthCategory}`;
+export type HealthFilter = "all" | EndpointHealthGroup;
+
+export interface HealthBreakdown {
+  score: number | null;
+  status: HealthStatus;
+  security_score: number | null;
+  cpu_percent: number | null;
+  memory_percent: number | null;
+  disk_percent: number | null;
+  cpu_averaged: boolean;
+  memory_averaged: boolean;
+  disk_drive: string | null;
+  evaluated_at: string;
+  audit_at: string | null;
+  deductions: { reason: string; points: number }[];
+  caps: { reason: string; limit: number; points: number }[];
+  missing: string[];
+}
+
+export interface LastReportedHealth {
+  sample_at: string;
+  cpu_percent: number | null;
+  memory_percent: number | null;
+  disk_percent: number | null;
+  uptime_seconds?: number | null;
+  health_score: number | null;
+  health_status: HealthStatus;
+  breakdown?: HealthBreakdown;
+  observed_at?: Partial<Record<"cpu_percent" | "memory_percent" | "disk_percent" | "uptime_seconds", string>>;
+}
 
 export interface ProcessInfo {
   name: string;
   display_name?: string;
   pid: number;
   cpu_percent: number | null;
-  memory_mb: number;
+  memory_mb: number | null;
 }
 
 export type RiskLevel = "low" | "medium" | "high";
 
-export type ConnectionStatus = "online" | "warning" | "offline";
+export type ConnectionStatus = "online" | "offline";
 
 export type DeviceType = "physical" | "vm" | "container";
 
@@ -172,8 +205,11 @@ export interface EndpointStatus {
   last_health_check: number | null;
   last_inventory_check?: number | null;
   metrics_state?: "fresh" | "stale" | "unavailable";
+  health_breakdown?: HealthBreakdown | null;
+  last_reported_health?: LastReportedHealth | null;
   metric_states?: Record<string, "fresh" | "stale" | "unavailable">;
   user_sessions?: UserSession[] | null;
+  last_active_user?: string | null;
   network?: EndpointNetwork | null;
   connection_uptime: number;
   audit: EndpointAudit;
@@ -182,11 +218,8 @@ export interface EndpointStatus {
 export interface DashboardSummary {
   total: number;
   online: number;
-  warning: number;
   offline: number;
-  healthy: number;
-  atRisk: number;
-  critical: number;
+  healthCounts: Record<EndpointHealthGroup, number>;
   avgHealthScore: number;
   compliance: number;
 }

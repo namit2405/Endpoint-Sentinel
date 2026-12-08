@@ -1,5 +1,8 @@
 import { Layout } from "@/components/Layout";
 import { AuthProvider, useAuth } from "@/lib/useAuth";
+import { HEALTH_OPTIONS } from "@/lib/endpoint-readings";
+import type { ConnectionStatus, HealthFilter } from "@/lib/types";
+import AgentUpdatesPage from "@/pages/AgentUpdatesPage";
 import ComparePage from "@/pages/ComparePage";
 import EndpointDetailPage from "@/pages/EndpointDetailPage";
 import InventoryPage from "@/pages/InventoryPage";
@@ -23,7 +26,7 @@ import { Loader2 } from "lucide-react";
 const TITLES: Record<string, { title: string; subtitle: string }> = {
   "/": {
     title: "Overview",
-    subtitle: "Executive summary of fleet health and risk",
+    subtitle: "Executive summary of fleet health and security",
   },
   "/live": {
     title: "Live Status",
@@ -43,11 +46,15 @@ const TITLES: Record<string, { title: string; subtitle: string }> = {
   },
   "/search": {
     title: "Global Search",
-    subtitle: "Search across hostname, IP, MAC, and risk",
+    subtitle: "Search across hostname, IP, MAC, and security health",
   },
   "/power": {
     title: "Power Management",
     subtitle: "Wake, restart, or shut down managed endpoints",
+  },
+  "/agent-updates": {
+    title: "Agent Updates",
+    subtitle: "Signed Windows releases and deployment progress",
   },
   "/watchguard": {
     title: "WatchGuard",
@@ -74,7 +81,7 @@ function FullScreenLoader() {
  * refreshes, and signed-in users on `/signin` are sent to the dashboard.
  */
 function RootGate() {
-  const { isAuthenticated, isInitializing } = useAuth();
+  const { isAuthenticated, isInitializing, user, accountType } = useAuth();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
 
   if (pathname === "/signin") {
@@ -95,7 +102,7 @@ function RootGate() {
     title: "VP-INFRA",
     subtitle: "Endpoint Security Dashboard",
   };
-  return <Layout title={meta.title} subtitle={meta.subtitle} />;
+  return <Layout key={`${user?.id}:${accountType}`} title={meta.title} subtitle={meta.subtitle} />;
 }
 
 const rootRoute = createRootRoute({
@@ -117,6 +124,16 @@ const overviewRoute = createRoute({
 const liveRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/live",
+  validateSearch: (search: Record<string, unknown>): {
+    status?: "all" | ConnectionStatus;
+    health?: HealthFilter;
+  } => {
+    const { status, health } = search;
+    return {
+      status: status === "all" || status === "online" || status === "offline" ? status : undefined,
+      health: HEALTH_OPTIONS.find((option) => option.value === health)?.value,
+    };
+  },
   component: LiveStatusPage,
 });
 
@@ -171,6 +188,12 @@ const watchguardRoute = createRoute({
   component: WatchGuardPage,
 });
 
+const agentUpdatesRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/agent-updates",
+  component: AgentUpdatesPage,
+});
+
 const routeTree = rootRoute.addChildren([
   signinRoute,
   overviewRoute,
@@ -182,6 +205,7 @@ const routeTree = rootRoute.addChildren([
   searchRoute,
   powerRoute,
   watchguardRoute,
+  agentUpdatesRoute,
 ]);
 
 const router = createRouter({ routeTree });

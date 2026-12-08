@@ -1,4 +1,5 @@
 import { apiClient } from "./api-client";
+import { endpointHealthGroup } from "./endpoint-readings";
 import { connectionStatus } from "./format";
 import type {
   DashboardSummary,
@@ -26,8 +27,8 @@ export function normalizeOS(value: unknown): OS {
  * Fetch all endpoints from the backend.
  * Request errors are handled by the endpoint polling hook.
  */
-export async function fetchEndpoints(): Promise<EndpointStatus[]> {
-  const response = await apiClient.getEndpointStatus();
+export async function fetchEndpoints(signal?: AbortSignal): Promise<EndpointStatus[]> {
+  const response = await apiClient.getEndpointStatus(signal);
   return response.endpoints.map((ep: any) => {
     const observedAt = ep.health_sample_at ?? ep.last_health_check;
     const lastHealth = observedAt ? Date.parse(observedAt) : null;
@@ -44,8 +45,9 @@ export async function fetchEndpoints(): Promise<EndpointStatus[]> {
       memory_percent: fresh ? ep.memory_percent ?? null : null,
       disk_percent: fresh ? ep.disk_percent ?? null : null,
       uptime_seconds: fresh ? ep.uptime_seconds ?? null : null,
-      health_score: fresh ? ep.health_score ?? null : null,
-      health_status: metricsState === "stale" ? "stale" : ep.health_status ?? "unknown",
+      health_score: ep.health_breakdown || fresh ? ep.health_score ?? null : null,
+      health_status: ep.health_breakdown?.status ?? (metricsState === "stale" ? "stale" : ep.health_status ?? "unknown"),
+      health_breakdown: ep.health_breakdown ?? null,
       wol_enabled: ep.wol_enabled ?? null,
       device_type: (ep.device_type ?? "physical") as DeviceType,
       firewall_active: fresh ? ep.firewall_active ?? null : null,
@@ -59,9 +61,12 @@ export async function fetchEndpoints(): Promise<EndpointStatus[]> {
       last_seen: new Date(ep.last_seen).getTime(),
       last_health_check: lastHealth,
       metrics_state: metricsState,
+      last_reported_health: ep.last_reported_health ?? null,
       metric_states: ep.metric_states,
       last_inventory_check: ep.last_inventory_check ? Date.parse(ep.last_inventory_check) : null,
-      user_sessions: fresh ? ep.user_sessions ?? null : null,
+      user_sessions: fresh && (ep.metric_states?.user_sessions ?? "fresh") === "fresh"
+        ? ep.user_sessions ?? null : null,
+      last_active_user: ep.last_active_user ?? ep.username ?? null,
       network: fresh ? ep.network ?? null : null,
       connection_uptime: ep.connection_started_at
         ? Math.floor((Date.now() - new Date(ep.connection_started_at).getTime()) / 1000)
@@ -129,16 +134,19 @@ function parseRamGb(ram: string | null | undefined): number {
 export function getDashboardSummary(
   endpoints: EndpointStatus[],
 ): DashboardSummary {
+  const emptyHealthCounts = {
+    healthy: 0, warning: 0, critical: 0, unscored: 0,
+    "offline-healthy": 0, "offline-warning": 0, "offline-critical": 0, "offline-unscored": 0,
+  };
   try {
     const cutoff = Date.now();
     const presence = endpoints.map((endpoint) => connectionStatus(endpoint.last_seen, cutoff));
     const online = presence.filter((status) => status === "online").length;
-    const warning = presence.filter((status) => status === "warning").length;
     const offline = presence.filter((status) => status === "offline").length;
-    const healthy = endpoints.filter((e) => e.health_status === "healthy").length;
-    const atRisk = endpoints.filter((e) => e.audit.riskLevel !== "low").length;
-    const critical = endpoints.filter((e) => e.audit.riskLevel === "high").length;
-    const scores = endpoints.flatMap((endpoint) => endpoint.health_score == null ? [] : [endpoint.health_score]);
+    const scored = endpoints.filter((_, index) => presence[index] !== "offline");
+    const healthCounts = { ...emptyHealthCounts };
+    for (const endpoint of endpoints) healthCounts[endpointHealthGroup(endpoint, cutoff)]++;
+    const scores = scored.flatMap((endpoint) => endpoint.health_score == null ? [] : [endpoint.health_score]);
     const avgHealthScore = scores.length > 0
       ? Math.round(scores.reduce((sum, score) => sum + score, 0) / scores.length)
       : 0;
@@ -153,11 +161,8 @@ export function getDashboardSummary(
     return {
       total: endpoints.length,
       online,
-      warning,
       offline,
-      healthy,
-      atRisk,
-      critical,
+      healthCounts,
       avgHealthScore,
       compliance,
     };
@@ -166,11 +171,8 @@ export function getDashboardSummary(
     return {
       total: 0,
       online: 0,
-      warning: 0,
       offline: 0,
-      healthy: 0,
-      atRisk: 0,
-      critical: 0,
+      healthCounts: emptyHealthCounts,
       avgHealthScore: 0,
       compliance: 0,
     };

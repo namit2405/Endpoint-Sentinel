@@ -10,6 +10,7 @@ import {
   Search,
   Server,
   ShieldAlert,
+  Download,
 } from "lucide-react";
 
 export interface NavItem {
@@ -28,6 +29,7 @@ export const NAV_ITEMS: NavItem[] = [
   },
   { label: "Inventory", to: "/inventory", icon: Server },
   { label: "Power Management", to: "/power", icon: Power },
+  { label: "Agent Updates", to: "/agent-updates", icon: Download },
   { label: "Compare", to: "/compare", icon: MonitorCheck },
   { label: "Search", to: "/search", icon: Search },
   { label: "WatchGuard Endpoint", to: "/watchguard", icon: ShieldAlert },

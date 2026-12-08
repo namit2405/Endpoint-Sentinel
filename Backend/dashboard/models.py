@@ -248,7 +248,6 @@ class EndpointStatus(models.Model):
         """Human-readable presence label."""
         return {
             "online": "Online",
-            "warning": "Heartbeat delayed",
             "offline": "Offline"
         }.get(self.presence, "Unknown")
 
@@ -799,3 +798,85 @@ class LicenseUsageLog(models.Model):
     
     def __str__(self):
         return f"{self.license.license_key} - {self.action}"
+
+class WindowsAgentRelease(models.Model):
+    version = models.CharField(max_length=20, primary_key=True)
+    envelope = models.JSONField(editable=False)
+    artifacts = models.JSONField(editable=False)
+    notes = models.TextField()
+    manifest_sha256 = models.CharField(max_length=64)
+    published_at = models.DateTimeField(auto_now_add=True)
+    published_by = models.ForeignKey("auth.User", null=True, on_delete=models.SET_NULL)
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValueError("Windows agent releases are immutable")
+        kwargs["force_insert"] = True
+        super().save(*args, **kwargs)
+
+
+class WindowsUpdatePolicy(models.Model):
+    company = models.OneToOneField(Company, on_delete=models.CASCADE)
+    automatic = models.BooleanField(default=False)
+    paused = models.BooleanField(default=True)
+    channel = models.CharField(max_length=6, default="stable")
+    interval_seconds = models.PositiveIntegerField(default=300)
+    jitter_seconds = models.PositiveIntegerField(default=60)
+    window_start = models.PositiveSmallIntegerField(null=True, blank=True)
+    window_end = models.PositiveSmallIntegerField(null=True, blank=True)
+    pilot_release = models.ForeignKey(WindowsAgentRelease, null=True, on_delete=models.PROTECT, related_name="+")
+    stable_release = models.ForeignKey(WindowsAgentRelease, null=True, on_delete=models.PROTECT, related_name="+")
+
+
+class WindowsUpdateAssignment(models.Model):
+    ACTIVE = ("pending", "offered", "installing")
+
+    device = models.ForeignKey(EndpointDevice, on_delete=models.PROTECT, related_name="windows_updates")
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
+    release = models.ForeignKey(WindowsAgentRelease, on_delete=models.PROTECT)
+    channel = models.CharField(max_length=6)
+    previous_version = models.CharField(max_length=20)
+    operation = models.CharField(max_length=8, default="update")
+    state = models.CharField(max_length=12, default="pending")
+    reason = models.CharField(max_length=40, blank=True)
+    bridge_command = models.OneToOneField(EndpointCommand, null=True, on_delete=models.SET_NULL)
+    created_at = models.DateTimeField(auto_now_add=True)
+    verified_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(
+            fields=["device"], condition=models.Q(state__in=["pending", "offered", "installing"]),
+            name="one_open_windows_update_per_device",
+        )]
+
+
+class WindowsUpdateAttempt(models.Model):
+    assignment = models.ForeignKey(WindowsUpdateAssignment, on_delete=models.PROTECT, related_name="attempts")
+    number = models.PositiveIntegerField()
+    offered_at = models.DateTimeField()
+    started_at = models.DateTimeField(null=True)
+    finished_at = models.DateTimeField(null=True)
+    outcome = models.CharField(max_length=40, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(
+            fields=["assignment", "number"], name="unique_windows_update_attempt",
+        )]
+
+
+class WindowsUpdateEvent(models.Model):
+    assignment = models.ForeignKey(WindowsUpdateAssignment, null=True, on_delete=models.PROTECT, related_name="events")
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
+    actor = models.ForeignKey("auth.User", null=True, on_delete=models.SET_NULL)
+    kind = models.CharField(max_length=40)
+    detail = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class WindowsUpdateStatus(models.Model):
+    device = models.OneToOneField(EndpointDevice, on_delete=models.CASCADE)
+    pilot = models.BooleanField(default=False)
+    checked_at = models.DateTimeField(null=True)
+    installed_version = models.CharField(max_length=20, blank=True)
+    verified_version = models.CharField(max_length=20, blank=True)
+    verified_at = models.DateTimeField(null=True)

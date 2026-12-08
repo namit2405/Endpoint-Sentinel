@@ -29,6 +29,11 @@ describe("Inventory page", () => {
       screen.getByRole("button", { name: /Sort by Security Health/ }),
     ).toBeInTheDocument();
     expect(screen.getByText("10.0.1.11")).toBeInTheDocument();
+    const headings = screen.getAllByRole("columnheader").map((cell) => cell.textContent);
+    expect(headings[headings.indexOf("IP") + 1]).toBe("Users");
+    expect(headings).not.toContain("Updates");
+    expect(screen.getByText("lab-console (Active)")).toHaveClass("text-green-700");
+    expect(screen.getByText("lab-remote (Disconnected)")).toHaveClass("text-destructive");
     expect(screen.getByText("Disk Usage")).toBeInTheDocument();
     expect(
       screen.queryByText("00:1A:2B:3C:4D:01"),
@@ -45,7 +50,7 @@ describe("Inventory page", () => {
     expect(within(endpointRow).getAllByRole("cell").at(-1)).toHaveTextContent(
       /\d+%/,
     );
-    // CPU cores + model, RAM, updates, and disk usage columns.
+    // CPU cores and model, RAM, and disk usage columns.
     expect(screen.getAllByText("8 cores").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Intel Xeon E5-2680 v4").length).toBeGreaterThan(
       0,
@@ -53,7 +58,7 @@ describe("Inventory page", () => {
     expect(screen.getAllByText("32 GB").length).toBeGreaterThan(0);
   });
 
-  it("colors scores above 70 green", async () => {
+  it("colors Security Health scores of 75 and above green", async () => {
     const { navigateTo } = renderApp();
     await navigateTo("Inventory");
     await screen.findByText("srv-web-01");
@@ -61,12 +66,12 @@ describe("Inventory page", () => {
     const scoreBadges = document.querySelectorAll(
       '[data-ocid^="inventory.row."][data-ocid$=".risk"]',
     );
-    const scoresAbove70 = Array.from(scoreBadges).filter(
-      (badge) => Number(badge.textContent) > 70,
+    const healthyScores = Array.from(scoreBadges).filter(
+      (badge) => Number(badge.textContent) >= 75,
     );
 
-    expect(scoresAbove70.length).toBeGreaterThan(0);
-    for (const badge of scoresAbove70) {
+    expect(healthyScores.length).toBeGreaterThan(0);
+    for (const badge of healthyScores) {
       expect(badge).toHaveClass("bg-success/15", "text-success");
     }
   });

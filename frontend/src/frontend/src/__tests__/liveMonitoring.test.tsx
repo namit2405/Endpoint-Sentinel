@@ -1,6 +1,6 @@
 import { useLiveMetrics } from "@/hooks/useLiveMetrics";
 import { renderApp } from "@/test/renderApp";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 /**
@@ -73,6 +73,12 @@ describe("Live Monitoring page", () => {
     // Seeded hostnames appear in the table.
     expect(screen.getByText("srv-web-01")).toBeInTheDocument();
     expect(screen.getByText("ws-legacy-03")).toBeInTheDocument();
+    const offline = within(screen.getByRole("row", { name: "View details for ws-legacy-03" }));
+    expect(offline.getByText("Last reported data")).toBeInTheDocument();
+    expect(offline.getByText("0%")).toBeInTheDocument();
+    expect(offline.getByText("46%")).toBeInTheDocument();
+    expect(offline.getByText("Unavailable")).toBeInTheDocument();
+    expect(offline.queryByText(/stale/i)).not.toBeInTheDocument();
     // Health badges for the connection states.
     expect(screen.getAllByText("Online").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Offline").length).toBeGreaterThan(0);

@@ -10,10 +10,11 @@ describe("Live Status status filter", () => {
     const trigger = screen.getByRole("combobox", {
       name: "Filter by connection status",
     });
-    await user.selectOptions(trigger, screen.getByRole("option", { name: "Warning" }));
+    expect(screen.queryByRole("option", { name: "Warning" })).not.toBeInTheDocument();
+    await user.selectOptions(trigger, screen.getByRole("option", { name: "Online" }));
 
-    // Warning endpoints remain; online endpoints are filtered out.
+    // Endpoints that last reported 90 seconds ago are still online.
     expect(screen.getByText("srv-db-02")).toBeInTheDocument();
-    expect(screen.queryByText("srv-web-01")).not.toBeInTheDocument();
+    expect(screen.queryByText("ws-legacy-03")).not.toBeInTheDocument();
   }, 30000);
 });

@@ -10,11 +10,14 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
 from .agent_telemetry import device_authorized, object_body, resolve_device
+from .models import LicenseDeviceRecord
+from .package_catalog import PackageIntegrityError, WINDOWS_FILES, verified_catalog
 from .services.power import normalize_mac
 from .services.b2 import B2Unavailable, b2_client
+from .windows_updates import LEGACY, bridge_for_device
 
 
-from .package_catalog import PackageIntegrityError, WINDOWS_FILES, verified_catalog
+WINDOWS_PILOT_VERSION = "2.1.2"
 
 
 def request_device(request):
@@ -25,14 +28,48 @@ def request_device(request):
     return device if device and device_authorized(request, device, device_only=True) else None
 
 
-def windows_package_enabled():
-    # This backend-only release carries the unsigned 2.1.1 lab catalog.
-    # Production publication needs a separate signed release and review.
-    return not settings.ENDPOINT_SENTINEL_PRODUCTION
+def windows_package_enabled(device=None, activation=None):
+    if not settings.ENDPOINT_SENTINEL_PRODUCTION:
+        return True
+    if (device is None or not device.is_active
+            or not settings.WINDOWS_PILOT_CATALOG_SHA256
+            or not settings.WINDOWS_PACKAGE_SIGNER_THUMBPRINT):
+        return False
+    device_id = str(device.pk)
+    if device_id == settings.WINDOWS_PILOT_DEVICE_ID:
+        activation_id = settings.WINDOWS_PILOT_ACTIVATION_ID
+    elif device.company_id == settings.WINDOWS_ROLLOUT_COMPANY_ID:
+        activation_id = settings.WINDOWS_ROLLOUT_ACTIVATIONS.get(device_id)
+    else:
+        return False
+    if not activation_id:
+        return False
+    if activation is None:
+        activation = LicenseDeviceRecord.objects.select_related("license").filter(
+            pk=activation_id, endpoint_device=device,
+            deactivated_at__isnull=True,
+        ).first()
+    if (activation is None or activation.pk != activation_id
+            or activation.endpoint_device_id != device.pk or activation.deactivated_at is not None
+            or activation.license.company_id != device.company_id or not activation.license.is_valid()):
+        return False
+    try:
+        return normalize_mac(activation.mac_address) == normalize_mac(device.mac_address)
+    except ValueError:
+        return False
+
+
+def windows_release_catalog():
+    if not settings.ENDPOINT_SENTINEL_PRODUCTION:
+        return verified_catalog()
+    release = verified_catalog(expected_sha256=settings.WINDOWS_PILOT_CATALOG_SHA256)
+    if release["version"] != WINDOWS_PILOT_VERSION:
+        raise PackageIntegrityError("Unexpected Windows pilot package version")
+    return release
 
 
 def windows_package_manifest():
-    release = verified_catalog()
+    release = windows_release_catalog()
     return {
         "version": release["version"],
         "signer_thumbprint": settings.WINDOWS_PACKAGE_SIGNER_THUMBPRINT,
@@ -46,15 +83,21 @@ def windows_package_manifest():
 
 @require_GET
 def windows_package_file(request, name):
-    if request_device(request) is None:
+    device = request_device(request)
+    if device is None:
         return JsonResponse({"error": "Unauthorized"}, status=401)
-    if not windows_package_enabled():
+    if not windows_package_enabled(device):
         return JsonResponse({"error": "Windows package publication is paused for this production release"}, status=503)
+    if request.headers.get("X-Agent-Version", LEGACY) == LEGACY:
+        bridge = bridge_for_device(device)
+        if bridge:
+            from .windows_update_api import package_response
+            return package_response(bridge.release, name)
     path = WINDOWS_FILES.get(name)
     if path is None:
         return JsonResponse({"error": "Unknown package file"}, status=404)
     try:
-        verified_catalog()
+        windows_release_catalog()
     except PackageIntegrityError:
         return JsonResponse({"error": "Windows release failed integrity validation"}, status=503)
     response = FileResponse(path.open("rb"), as_attachment=True, filename=name)

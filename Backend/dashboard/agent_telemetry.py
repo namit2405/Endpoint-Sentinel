@@ -13,10 +13,11 @@ from django.http import JsonResponse
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
-from .health import current_health, observed_at
+from .health import TELEMETRY_MAX_AGE, current_health, observed_at, remember_complete_health
 from .models import EndpointDevice, EndpointMetricsHistory, EndpointStatus, LicenseDeviceRecord
-from .presence import OFFLINE_AGE
+from .presence import ONLINE_AGE
 from .services.power import normalize_mac
+from .windows_updates import record_core_telemetry
 
 
 logger = logging.getLogger(__name__)
@@ -29,6 +30,10 @@ HEALTH_FIELDS = set(HISTORY_FIELDS + PRODUCT_FIELDS + (
     "process_count", "running_apps", "disk_details", "user_sessions", "network",
 ))
 PRESENCE_EPOCH = datetime(1970, 1, 1, tzinfo=utc_timezone.utc)
+
+
+class TelemetryValidationError(ValueError):
+    """A validation error with a fixed, safe-to-log message."""
 
 
 def token_digest(token):
@@ -78,28 +83,28 @@ def matching_mac(mac):
 def object_body(request):
     value = json.loads(request.body, parse_constant=reject_constant, parse_float=finite_float)
     if not isinstance(value, dict):
-        raise ValueError("Expected a JSON object")
+        raise TelemetryValidationError("Expected a JSON object")
     return value
 
 
 def finite_float(value):
     parsed = float(value)
     if not isfinite(parsed):
-        raise ValueError("JSON numbers must be finite")
+        raise TelemetryValidationError("JSON numbers must be finite")
     return parsed
 
 
 def reject_constant(value):
-    raise ValueError(f"Invalid JSON constant: {value}")
+    raise TelemetryValidationError(f"Invalid JSON constant: {value}")
 
 
 def read_text(data, name, max_length, *, required=False):
     value = data.get(name, "")
     if not isinstance(value, str) or len(value.strip()) > max_length:
-        raise ValueError(f"Invalid {name}")
+        raise TelemetryValidationError(f"Invalid {name}")
     value = value.strip()
     if required and not value:
-        raise ValueError(f"{name} is required")
+        raise TelemetryValidationError(f"{name} is required")
     return value
 
 
@@ -107,9 +112,9 @@ def read_list(value, name):
     if isinstance(value, str):
         value = json.loads(value, parse_constant=reject_constant, parse_float=finite_float)
     if not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
-        raise ValueError(f"{name} must be an array of objects")
+        raise TelemetryValidationError(f"{name} must be an array of objects")
     if len(value) > 20000:
-        raise ValueError(f"{name} has too many items")
+        raise TelemetryValidationError(f"{name} has too many items")
     return value
 
 
@@ -121,19 +126,19 @@ def validate_fields(data):
             if value is not None and (
                 type(value) not in (int, float) or not 0 <= value <= 100
             ):
-                raise ValueError(f"Invalid {name}")
+                raise TelemetryValidationError(f"Invalid {name}")
             patch[name] = value
     for name, limit in (("uptime_seconds", 2**63 - 1), ("process_count", 2**31 - 1)):
         if name in data:
             value = data[name]
             if value is not None and (type(value) is not int or not 0 <= value <= limit):
-                raise ValueError(f"Invalid {name}")
+                raise TelemetryValidationError(f"Invalid {name}")
             patch[name] = value
     for name in SECURITY_FIELDS + ("wol_enabled",):
         if name in data:
             value = data[name]
             if value is not None and type(value) is not bool:
-                raise ValueError(f"Invalid {name}")
+                raise TelemetryValidationError(f"Invalid {name}")
             patch[name] = value
     for name in LIST_FIELDS:
         if name in data and data[name] is not None:
@@ -150,7 +155,7 @@ def validate_fields(data):
         else:
             sessions = read_list(value, "user_sessions")
             if len(sessions) > 512:
-                raise ValueError("Too many user sessions")
+                raise TelemetryValidationError("Too many user sessions")
             clean = []
             for session in sessions:
                 session_id = session.get("id")
@@ -159,7 +164,7 @@ def validate_fields(data):
                 if (type(session_id) is not int or not 0 <= session_id <= 2**32 - 1
                         or state not in ("active", "disconnected", "other")
                         or kind not in ("console", "rdp", "unknown")):
-                    raise ValueError("Invalid user session")
+                    raise TelemetryValidationError("Invalid user session")
                 clean.append({
                     "id": session_id, "state": state, "type": kind,
                     "username": read_text(session, "username", 256, required=True),
@@ -168,7 +173,7 @@ def validate_fields(data):
     if "network" in data:
         value = data["network"]
         if value is not None and not isinstance(value, dict):
-            raise ValueError("Invalid network")
+            raise TelemetryValidationError("Invalid network")
         if value is not None:
             network = {}
             for name in ("interface", "local_mac", "address", "selection"):
@@ -178,7 +183,7 @@ def validate_fields(data):
                 if name in value:
                     number = value[name]
                     if number is not None and (type(number) is not int or not 0 <= number <= 2**64 - 1):
-                        raise ValueError(f"Invalid network {name}")
+                        raise TelemetryValidationError(f"Invalid network {name}")
                     network[name] = number
             value = network
         patch["network"] = value
@@ -189,15 +194,15 @@ def sample_timestamp(value, received_at):
     if value is None:
         return None
     if not isinstance(value, str):
-        raise ValueError("Invalid timestamp")
+        raise TelemetryValidationError("Invalid timestamp")
     sample = parse_datetime(value)
     if sample is None:
-        raise ValueError("Invalid timestamp")
+        raise TelemetryValidationError("Invalid timestamp")
     if timezone.is_naive(sample):
         sample = timezone.make_aware(sample)
     # Keep the original timestamp as the replay key.
-    if sample > received_at + OFFLINE_AGE:
-        raise ValueError("Sample clock is ahead of the server")
+    if sample > received_at + TELEMETRY_MAX_AGE:
+        raise TelemetryValidationError("Sample clock is ahead of the server")
     return sample
 
 
@@ -209,7 +214,7 @@ def resolve_device(mac, *, lock=False):
         devices = devices.select_for_update()
     matches = list(devices.filter(matching_mac(mac))[:2])
     if len(matches) > 1:
-        raise ValueError("Ambiguous registered MAC identity")
+        raise TelemetryValidationError("Ambiguous registered MAC identity")
     return matches[0] if matches else None
 
 
@@ -223,12 +228,12 @@ def ingest(request, *, heartbeat, source_ip=None):
         mac_string = read_text(data, "mac_address", 32)
         mac = normalize_mac(mac_string) if mac_string else None
         if not mac and not heartbeat:
-            raise ValueError("mac_address is required")
+            raise TelemetryValidationError("mac_address is required")
         os_name = read_text(data, "os", 100) or read_text(data, "os_type", 100)
         version = read_text(data, "agent_version", 20)
         username = read_text(data, "username", 100)
         if heartbeat and (not os_name or not version):
-            raise ValueError("os and agent_version are required")
+            raise TelemetryValidationError("os and agent_version are required")
         location = read_text(data, "ip_address", 64)
         if not location and heartbeat and source_ip and data.get("collection_type") != "heartbeat":
             location = source_ip
@@ -237,21 +242,26 @@ def ingest(request, *, heartbeat, source_ip=None):
         kind = kind if kind in ("physical", "vm", "container") else None
         nested = data.get("health_metrics", {})
         if not isinstance(nested, dict):
-            raise ValueError("health_metrics must be an object")
+            raise TelemetryValidationError("health_metrics must be an object")
         patch = validate_fields({**data, **nested})
         sample = sample_timestamp(data.get("timestamp"), received_at)
         expected_fields = set(patch) & HEALTH_FIELDS
         inventory = "installed_apps" in patch
-        if not heartbeat and not expected_fields and not inventory:
-            raise ValueError("No telemetry fields")
-        inventory_only = inventory and not heartbeat and not expected_fields
         collection = data.get("collection_type")
         modern_heartbeat = collection == "heartbeat"
         modern_telemetry = collection == "telemetry"
+        # Windows collectors finish independently, so a send can contain only
+        # OS or platform metadata while the measurement collectors are running.
+        metadata_only = modern_telemetry and (
+            bool(os_name or kind) or patch.get("wol_enabled") is not None
+        )
+        if not heartbeat and not expected_fields and not inventory and not metadata_only:
+            raise TelemetryValidationError("No telemetry fields")
+        inventory_only = inventory and not heartbeat and not expected_fields
         if (modern_heartbeat or modern_telemetry or collection == "inventory") and sample is None:
-            raise ValueError("timestamp is required")
-        if modern_heartbeat and received_at - sample > OFFLINE_AGE:
-            raise ValueError("Heartbeat sample is stale")
+            raise TelemetryValidationError("timestamp is required")
+        if modern_heartbeat and received_at - sample > TELEMETRY_MAX_AGE:
+            raise TelemetryValidationError("Heartbeat sample is stale")
 
         with transaction.atomic():
             device = resolve_device(mac, lock=True)
@@ -270,7 +280,7 @@ def ingest(request, *, heartbeat, source_ip=None):
                     if device else matching_mac(mac)
                 )[:2])
                 if len(matches) > 1:
-                    raise ValueError("Ambiguous endpoint MAC identity")
+                    raise TelemetryValidationError("Ambiguous endpoint MAC identity")
                 if matches:
                     endpoint = matches[0]
                 if device is None and not inventory_only:
@@ -285,7 +295,7 @@ def ingest(request, *, heartbeat, source_ip=None):
             else:
                 matches = list(identities.filter(hostname=hostname, mac_address__isnull=True)[:2])
                 if len(matches) > 1:
-                    raise ValueError("Ambiguous legacy endpoint hostname")
+                    raise TelemetryValidationError("Ambiguous legacy endpoint hostname")
                 if matches:
                     endpoint = matches[0]
 
@@ -308,7 +318,7 @@ def ingest(request, *, heartbeat, source_ip=None):
                     patch["os"] = os_name
                 if location:
                     patch["ip_address"] = location
-                if "username" in data and (heartbeat or modern_telemetry):
+                if "username" in data and heartbeat and "user_sessions" not in data:
                     patch["username"] = username
                 if heartbeat:
                     patch["agent_version"] = version
@@ -342,11 +352,19 @@ def ingest(request, *, heartbeat, source_ip=None):
                     observations[name] = stamp.isoformat()
                     observed.add(name)
             new_health = bool(observed)
+            if "user_sessions" in observed:
+                active = [session["username"] for session in patch["user_sessions"] if session["state"] == "active"]
+                patch["username"] = (username if username in active else active[0])[:100] if active else ""
+            if "username" in patch:
+                if patch["username"]:
+                    observations["last_active_user"] = patch["username"]
+                elif endpoint.username:
+                    observations.setdefault("last_active_user", endpoint.username)
             history_fields = observed.intersection(HISTORY_FIELDS)
             if new_health and (endpoint.health_sample_at is None or stamp > endpoint.health_sample_at):
                 patch["last_health_check"] = received_at
                 patch["health_sample_at"] = stamp
-            qualifies = bool(history_fields.intersection(PERCENT_FIELDS) and received_at - stamp <= OFFLINE_AGE)
+            qualifies = bool(history_fields.intersection(PERCENT_FIELDS) and received_at - stamp <= TELEMETRY_MAX_AGE)
             if qualifies and (modern_telemetry or modern_heartbeat) and version:
                 observations["validated_at"] = stamp.isoformat()
                 observations["validated_version"] = version
@@ -362,16 +380,16 @@ def ingest(request, *, heartbeat, source_ip=None):
             # while preventing modern retries and inventory from extending presence.
             prior_presence = observed_at(endpoint, "presence")
             live = (heartbeat and (not modern_heartbeat or not prior_presence or stamp > prior_presence)) or (
-                not heartbeat and not modern_telemetry and new_health and received_at - stamp <= OFFLINE_AGE
+                not heartbeat and not modern_telemetry and new_health and received_at - stamp <= TELEMETRY_MAX_AGE
                 and not (device and device.agent_enforced_at)
             )
             if live:
-                if not endpoint.connection_started_at or received_at - endpoint.last_seen > OFFLINE_AGE:
+                if not endpoint.connection_started_at or received_at - endpoint.last_seen > ONLINE_AGE:
                     patch["connection_started_at"] = received_at
                 patch["last_seen"] = max(endpoint.last_seen, received_at)
                 if modern_heartbeat:
                     observations["presence"] = stamp.isoformat()
-            if new_health or (live and modern_heartbeat):
+            if new_health or (live and (modern_heartbeat or "username" in patch)):
                 patch["telemetry_observed_at"] = observations
 
             for name, value in patch.items():
@@ -392,8 +410,13 @@ def ingest(request, *, heartbeat, source_ip=None):
                     health_status=endpoint.health_status, health_score=endpoint.health_score,
                     **{name: patch.get(name) for name in HISTORY_FIELDS},
                 )
+                remember_complete_health(endpoint, received_at)
+            if qualifies and modern_telemetry and device and "windows" in endpoint.os.lower():
+                record_core_telemetry(device, version, stamp, received_at)
         return JsonResponse({"status": "ok", "telemetry_accepted": qualifies})
     except (ValueError, UnicodeError, OverflowError) as exc:
+        reason = str(exc) if isinstance(exc, TelemetryValidationError) else type(exc).__name__
+        logger.warning("Agent %s rejected: %s", "heartbeat" if heartbeat else "health submission", reason)
         return JsonResponse({"error": str(exc)}, status=400)
     except Exception:
         logger.exception("Agent telemetry transaction failed")
