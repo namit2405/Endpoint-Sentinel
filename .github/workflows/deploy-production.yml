@@ -201,7 +201,7 @@ jobs:
               installed=$(sha256sum deploy-app.sh | cut -d ' ' -f1)
               if test "$installed" != "$RUNNER_HASH"; then
                 case "$installed" in
-                  155f7b2cf6e9d84701e537d812e29cfcda2b7b21b66d35456a5b864e04714bb1|90e2d29903ec66641cff53ea9f3dfd9695cb04842a416ca9237ac0902f40585d) ;;
+                  155f7b2cf6e9d84701e537d812e29cfcda2b7b21b66d35456a5b864e04714bb1|90e2d29903ec66641cff53ea9f3dfd9695cb04842a416ca9237ac0902f40585d|b088d5bf0b56404615749c26649ad48576d0fe2af69b1bfffdd99b7313cb1e36) ;;
                   *) exit 1 ;;
                 esac
                 test -e "deploy-app.sh.retained-$installed" || ln deploy-app.sh "deploy-app.sh.retained-$installed"

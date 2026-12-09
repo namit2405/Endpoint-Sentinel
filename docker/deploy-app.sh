@@ -114,41 +114,66 @@ if volumes != {(entry["Type"], entry.get("Name"), entry["Destination"]) for entr
     sys.exit("Application volume names differ from the running container.")
 '
 
-# Compose config can escape literal dollar signs when serializing JSON. Read
-# the effective environment using the same Compose run path as the release.
-# The probe never starts the application and keeps all values out of logs.
-verify_protected_environment() {
+# Read values from Docker rather than parsing the dollar escapes in Compose
+# config. Store only the key list and a digest of the original effective values.
+release_environment() {
     python3 -c '
-import json, subprocess, sys
+import hashlib, json, subprocess, sys
 
-running_env = json.loads(subprocess.check_output([
-    "docker", "inspect", "--format", "{{json .Config.Env}}", "endpoint-sentinel"
-], text=True))
-running = dict(item.split("=", 1) for item in running_env)
-probe = subprocess.run([
-    *sys.argv[1:], "run", "--rm", "-T", "--no-deps", "--pull", "never",
-    "--entrypoint", "python", "endpoint-sentinel", "-c",
-    "import json, os; print(json.dumps(dict(os.environ)))",
-], capture_output=True, text=True)
-if probe.returncode:
-    sys.exit("Could not verify effective Compose settings. Probe output withheld.")
-try:
-    environment = json.loads(probe.stdout)
-except ValueError:
-    sys.exit("Unexpected effective Compose settings output. Probe output withheld.")
+mode, original, previous_id, *compose = sys.argv[1:]
 protected_prefixes = ("DB_", "B2_", "FILEBASE_", "WG_", "WINDOWS_", "AWS_")
 protected_keys = {
     "SECRET_KEY", "HEARTBEAT_API_KEY", "AGENT_PUBLIC_ORIGIN", "REPORT_STORAGE",
     "ALLOWED_HOSTS", "CSRF_TRUSTED_ORIGINS", "DEBUG", "ENDPOINT_SENTINEL_PRODUCTION",
 }
-if any(running.get(key) != environment.get(key) for key in running.keys() | environment.keys()
-       if key in protected_keys or key.startswith(protected_prefixes)):
-    sys.exit("Protected runtime settings differ from the running container. Review the host Compose configuration.")
+
+def read_json(command):
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode:
+        sys.exit("Could not verify effective production settings. Probe output withheld.")
+    try:
+        return json.loads(result.stdout)
+    except ValueError:
+        sys.exit("Unexpected effective production settings output. Probe output withheld.")
+
+def docker_environment(object_type, name):
+    values = read_json(["docker", *object_type, "--format", "{{json .Config.Env}}", name])
+    return dict(item.split("=", 1) for item in values or [])
+
+def fingerprint(environment, keys):
+    scoped_keys = keys | {key for key in environment if key.startswith(protected_prefixes)}
+    values = {key: environment[key] for key in scoped_keys if key in environment}
+    return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
+
+if mode == "probe":
+    environment = read_json([
+        *compose, "run", "--rm", "-T", "--no-deps", "--pull", "never",
+        "--entrypoint", "python", "endpoint-sentinel", "-c",
+        "import json, os; print(json.dumps(dict(os.environ)))",
+    ])
+else:
+    environment = docker_environment(["inspect"], "endpoint-sentinel")
+
 if str(environment.get("WINDOWS_AGENT_UPDATES_ENABLED", "false")).lower() not in {"false", "0", "no", "off"}:
     sys.exit("Automatic Windows updates must remain disabled.")
-' "${compose[@]}"
+
+if mode == "snapshot":
+    # Compose provides the keys only. Values are taken from the running
+    # container, including any original deployment-provided overrides.
+    services = read_json([*compose, "config", "--format", "json"])["services"]
+    configured = set(services["endpoint-sentinel"].get("environment", {}))
+    defaults = docker_environment(["image", "inspect"], previous_id)
+    overrides = {key for key in environment if environment[key] != defaults.get(key)}
+    keys = configured | overrides | protected_keys
+    print(json.dumps([sorted(keys), fingerprint(environment, keys)]))
+else:
+    keys, expected = json.loads(original)
+    if fingerprint(environment, set(keys)) != expected:
+        sys.exit("Effective production settings differ from the original running container.")
+' "$1" "${2:-}" "$current_id" "${compose[@]}"
 }
-verify_protected_environment
+expected_environment=$(release_environment snapshot)
+release_environment probe "$expected_environment"
 
 # A production rollback must satisfy the same Compose health check. Validate
 # the retained image without launching its entrypoint or changing the schema.
@@ -164,7 +189,7 @@ select_image "$target"
 if [[ "$operation" == deploy ]] || ! docker image inspect "$target" >/dev/null 2>&1; then
     "${compose[@]}" pull "$app"
 fi
-verify_protected_environment
+release_environment probe "$expected_environment"
 if [[ "$operation" == migrate-0028 ]]; then
     validate_backup=$(find "$dir/../backups/" -maxdepth 1 -type f -name 'endpoint_sentinel-pre-0028.*.dump.sha256' \
         -mmin -240 -printf '%T@ %p\n' | sort -nr | sed -n '1s/^[^ ]* //p')
@@ -209,13 +234,14 @@ production_https_ready() {
 
 ready_image() {
     [[ "$(docker inspect --format '{{.Image}}' "$app")" == "$(docker image inspect --format '{{.Id}}' "$ENDPOINT_IMAGE")" ]] &&
+        release_environment live "$expected_environment" &&
         production_https_ready
 }
 
 if ! "${compose[@]}" up -d --no-deps --no-build --pull never --wait --wait-timeout 180 "$app" || ! ready_image; then
     echo 'Application failed readiness. Restoring the retained image through the same Compose service.' >&2
     select_image "$previous"
-    if ! "${compose[@]}" up -d --no-deps --no-build --pull never --wait --wait-timeout 180 "$app" || ! production_https_ready; then
+    if ! "${compose[@]}" up -d --no-deps --no-build --pull never --wait --wait-timeout 180 "$app" || ! ready_image; then
         echo 'The retained image also failed readiness. Inspect the application before retrying.' >&2
     fi
     [[ "$(db_identity)" == "$database_before" ]] || echo 'PostgreSQL identity changed externally during the release.' >&2
@@ -223,6 +249,6 @@ if ! "${compose[@]}" up -d --no-deps --no-build --pull never --wait --wait-timeo
 fi
 [[ "$(db_identity)" == "$database_before" ]] ||
     { echo 'PostgreSQL identity changed externally during the release.' >&2; exit 1; }
-echo 'Application release passed readiness. PostgreSQL container identity and mounts were preserved.'
+echo 'Application release passed readiness. Effective production settings and PostgreSQL identity and mounts were preserved.'
 trap - EXIT
 

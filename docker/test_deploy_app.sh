@@ -3,7 +3,7 @@ set -euo pipefail
 
 source_dir=$(cd -- "$(dirname -- "$0")" && pwd)
 scratch=$(mktemp -d)
-trap 'rm -f -- "$scratch/docker" "$scratch/flock" "$scratch/curl" "$scratch/runner" "$scratch/.env" "$scratch/compose.yml" "$scratch/calls" "$scratch/.application-release.lock" "$scratch/.previous-app-image" "$scratch/.previous-app-image.tmp" "$scratch/.ci-app-image.json"; rmdir -- "$scratch"' EXIT
+trap 'rm -f -- "$scratch/docker" "$scratch/flock" "$scratch/curl" "$scratch/runner" "$scratch/.env" "$scratch/compose.yml" "$scratch/calls" "$scratch/live-image" "$scratch/.application-release.lock" "$scratch/.previous-app-image" "$scratch/.previous-app-image.tmp" "$scratch/.ci-app-image.json"; rmdir -- "$scratch"' EXIT
 
 # This copy targets the scratch directory and only invokes the fake Docker CLI.
 sed 's|^dir=/data/endpoint-sentinel/deployment$|dir=$MOCK_DEPLOY_DIR|' "$source_dir/deploy-app.sh" > "$scratch/runner"
@@ -42,18 +42,25 @@ case "$1 $2" in
       '{{.Image}}') echo 'sha256:0123456789abcdef' ;;
       '{{json .Mounts}}') echo '[{"Type":"volume","Name":"endpoint_reports","Destination":"/app/Backend/Reports"},{"Type":"volume","Name":"endpoint_static","Destination":"/app/Backend/staticfiles"}]' ;;
       '{{json .Config.Env}}')
-        if [[ "${MOCK_CREDENTIAL_DRIFT:-0}" == 1 ]]; then
-          printf '%s\n' '["DB_HOST=endpoint-postgres","DB_NAME=endpoint_sentinel","DB_PORT=5432","DB_USER=endpoint_app","WG_PASSWORD=changed$example"]'
-        else
-          printf '%s\n' '["DB_HOST=endpoint-postgres","DB_NAME=endpoint_sentinel","DB_PORT=5432","DB_USER=endpoint_app","WG_PASSWORD=mock$example${LOOKUP}$$"]'
+        watchdog='mock$example${LOOKUP}$$'
+        if [[ "${MOCK_CREDENTIAL_DRIFT:-0}" == 1 ]] ||
+           [[ "${MOCK_POST_UP_DRIFT:-0}" == 1 && -f "$MOCK_DEPLOY_DIR/live-image" && $(cat "$MOCK_DEPLOY_DIR/live-image") == "$MOCK_TARGET" ]]; then
+          watchdog='changed$example'
         fi
+        printf '["DB_HOST=endpoint-postgres","DB_NAME=endpoint_sentinel","DB_PORT=5432","DB_USER=endpoint_app","WG_PASSWORD=%s","AUXILIARY_SETTING=preserve","ENDPOINT_SENTINEL_BACKEND_VERSION=previous"]\n' "$watchdog"
         ;;
       *'{{json .Mounts}}'*) echo 'unchanged database id, mount and network' ;;
       *) exit 91 ;;
     esac
     ;;
   'network inspect'|'tag sha256:0123456789abcdef') ;;
-  'image inspect') if [[ "$3" == --format && "$4" == '{{.Id}}' ]]; then echo 'sha256:0123456789abcdef'; else echo "$MOCK_PREVIOUS"; fi ;;
+  'image inspect')
+    case "${4:-}" in
+      '{{.Id}}') echo 'sha256:0123456789abcdef' ;;
+      '{{json .Config.Env}}') echo '["ENDPOINT_SENTINEL_BACKEND_VERSION=previous","AUXILIARY_SETTING=preserve"]' ;;
+      *) echo "$MOCK_PREVIOUS" ;;
+    esac
+    ;;
   'compose --project-directory')
     shift 7
     while [[ "${1:-}" == --file ]]; do shift 2; done
@@ -64,18 +71,18 @@ case "$1 $2" in
         ;;
       'config --format')
         cat <<'JSON'
-{"services":{"endpoint-sentinel":{"container_name":"endpoint-sentinel","environment":{"DB_HOST":"endpoint-postgres","DB_NAME":"endpoint_sentinel","DB_PORT":"5432","DB_USER":"endpoint_app","WG_PASSWORD":"mock$$example$${LOOKUP}$$$$"},"ports":[{"published":"8001","target":8001,"host_ip":"127.0.0.1"}],"volumes":[{"type":"volume","source":"endpoint_reports","target":"/app/Backend/Reports"},{"type":"volume","source":"endpoint_static","target":"/app/Backend/staticfiles"}],"networks":{"endpoint-network":{}}}},"networks":{"endpoint-network":{"external":true,"name":"deployment_endpoint-network"}},"volumes":{"endpoint_reports":{"name":"endpoint_reports"},"endpoint_static":{"name":"endpoint_static"}}}
+{"services":{"endpoint-sentinel":{"container_name":"endpoint-sentinel","environment":{"DB_HOST":"endpoint-postgres","DB_NAME":"endpoint_sentinel","DB_PORT":"5432","DB_USER":"endpoint_app","WG_PASSWORD":"mock$$example$${LOOKUP}$$$$","AUXILIARY_SETTING":"preserve"},"ports":[{"published":"8001","target":8001,"host_ip":"127.0.0.1"}],"volumes":[{"type":"volume","source":"endpoint_reports","target":"/app/Backend/Reports"},{"type":"volume","source":"endpoint_static","target":"/app/Backend/staticfiles"}],"networks":{"endpoint-network":{}}}},"networks":{"endpoint-network":{"external":true,"name":"deployment_endpoint-network"}},"volumes":{"endpoint_reports":{"name":"endpoint_reports"},"endpoint_static":{"name":"endpoint_static"}}}
 JSON
         ;;
       'pull endpoint-sentinel') ;;
       'run --rm')
         if [[ "${!#}" == *'json.dumps(dict(os.environ))'* ]]; then
             [[ "${MOCK_ENV_PROBE_FAIL:-0}" == 0 ]] || exit 94
+            auxiliary=preserve
             if [[ "${MOCK_TARGET_ENV_DRIFT:-0}" == 1 && "$ENDPOINT_IMAGE" == "$MOCK_TARGET" ]]; then
-                echo '{"DB_HOST":"endpoint-postgres","DB_NAME":"endpoint_sentinel","DB_PORT":"5432","DB_USER":"endpoint_app","WG_PASSWORD":"wrong"}'
-            else
-                echo '{"DB_HOST":"endpoint-postgres","DB_NAME":"endpoint_sentinel","DB_PORT":"5432","DB_USER":"endpoint_app","WG_PASSWORD":"mock$example${LOOKUP}$$"}'
+                auxiliary=wrong
             fi
+            printf '{"DB_HOST":"endpoint-postgres","DB_NAME":"endpoint_sentinel","DB_PORT":"5432","DB_USER":"endpoint_app","WG_PASSWORD":"mock$example${LOOKUP}$$","AUXILIARY_SETTING":"%s","ENDPOINT_SENTINEL_BACKEND_VERSION":"candidate"}\n' "$auxiliary"
         elif [[ "${!#}" == --help && "${MOCK_NO_ROLLBACK_PROBE:-0}" == 0 ]]; then
             echo 'usage: verify_runtime [--http]'
         fi
@@ -83,6 +90,7 @@ JSON
       'up -d')
         [[ "$*" == *'--no-deps --no-build --pull never --wait'* && "${!#}" == endpoint-sentinel ]]
         [[ "${MOCK_FAIL_CANDIDATE:-0}" == 0 || "$ENDPOINT_IMAGE" == "$MOCK_PREVIOUS" ]]
+        printf '%s\n' "$ENDPOINT_IMAGE" > "$MOCK_DEPLOY_DIR/live-image"
         ;;
       *) exit 92 ;;
     esac
@@ -129,6 +137,11 @@ grep -Eq "^$MOCK_PREVIOUS compose .* up -d " "$scratch/calls"
 
 : > "$scratch/calls"
 if MOCK_BAD_HTTPS=1 bash "$scratch/runner" deploy "$MOCK_TARGET"; then exit 1; fi
+grep -Eq "^$MOCK_TARGET compose .* up -d " "$scratch/calls"
+grep -Eq "^$MOCK_PREVIOUS compose .* up -d " "$scratch/calls"
+
+: > "$scratch/calls"
+if MOCK_POST_UP_DRIFT=1 bash "$scratch/runner" deploy "$MOCK_TARGET"; then exit 1; fi
 grep -Eq "^$MOCK_TARGET compose .* up -d " "$scratch/calls"
 grep -Eq "^$MOCK_PREVIOUS compose .* up -d " "$scratch/calls"
 
