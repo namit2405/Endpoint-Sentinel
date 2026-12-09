@@ -12,7 +12,7 @@ export BASELINE_IMAGE="ghcr.io/namit2405/endpoint-sentinel-windows-baseline@sha2
 export BASELINE_CATALOG_SHA256="$digest" BASELINE_BOOTSTRAP_SHA256="$digest"
 export GITHUB_RUN_ID=123 GITHUB_RUN_ATTEMPT=1 GITHUB_ACTOR=fixture GITHUB_REPOSITORY=namit2405/Endpoint-Sentinel
 export GH_TOKEN=synthetic-fixture-token
-export MOCK_PUSHED="ghcr.io/namit2405/endpoint-sentinel@sha256:$digest"
+export MOCK_PUSHED="ghcr.io/namit2405/endpoint-sentinel-production@sha256:$digest"
 
 cat > "$scratch/git" <<'SHIM'
 #!/usr/bin/env bash
@@ -31,7 +31,7 @@ case "$1" in
             [[ "${MOCK_BAD_BASELINE:-0}" == 0 && "$*" == *"BASELINE_CATALOG_SHA256=$BASELINE_CATALOG_SHA256"* ]]
         fi
         ;;
-    push) [[ "$2" == "ghcr.io/namit2405/endpoint-sentinel:sha-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]] ;;
+    push) [[ "$2" == "ghcr.io/namit2405/endpoint-sentinel-production:sha-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]] ;;
     network|run|exec|rm) ;;
     image) printf '%s\n' "${MOCK_REGISTRY_DIGEST:-$MOCK_PUSHED}" ;;
     logout) ;;

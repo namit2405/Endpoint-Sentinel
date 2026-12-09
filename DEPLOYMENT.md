@@ -46,7 +46,8 @@ name. `compose.production.yml` is a deprecated include of the same topology.
 `ci-cd.yml` runs the quality checks on branch pushes and pull requests. When
 automatic production delivery is enabled, a successful push to protected
 `main` builds the release for that commit, verifies the signed Windows
-baseline, publishes to GHCR, and hands the immutable digest to the production
+baseline, publishes to the private `ghcr.io/namit2405/endpoint-sentinel-production`
+package, and hands the immutable digest to the production
 workflow. Branch pushes outside `main` run checks only. The production job
 uses the `production` environment and checks that the commit is still the head
 of `main` before connecting to the host. A separate manual deploy or rollback

@@ -3,6 +3,12 @@ on:
   pull_request:
   push:
     branches: ['**']
+  workflow_dispatch:
+    inputs:
+      authorization:
+        description: Enter PUBLISH VERIFIED IMAGE ONLY to stage an image without deployment
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -88,8 +94,9 @@ jobs:
   publish:
     needs: [image-build, windows-agent]
     if: >-
-      github.repository == 'namit2405/Endpoint-Sentinel' && github.event_name == 'push' &&
-      github.ref == 'refs/heads/main' && github.ref_protected && vars.AUTO_DEPLOY_PRODUCTION == 'true'
+      github.repository == 'namit2405/Endpoint-Sentinel' && github.ref == 'refs/heads/main' && github.ref_protected &&
+      ((github.event_name == 'push' && vars.AUTO_DEPLOY_PRODUCTION == 'true') ||
+       (github.event_name == 'workflow_dispatch' && inputs.authorization == 'PUBLISH VERIFIED IMAGE ONLY'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -111,6 +118,7 @@ jobs:
 
   deploy:
     needs: publish
+    if: github.event_name == 'push'
     uses: ./.github/workflows/deploy-production.yml
     with:
       image: ${{ needs.publish.outputs.image }}
@@ -121,3 +129,5 @@ jobs:
       DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
       DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
       DEPLOY_HOST_FINGERPRINT: ${{ secrets.DEPLOY_HOST_FINGERPRINT }}
+      GHCR_USERNAME: ${{ secrets.GHCR_USERNAME }}
+      GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}

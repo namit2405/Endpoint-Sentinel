@@ -3,13 +3,13 @@ set -euo pipefail
 
 source_dir=$(cd -- "$(dirname -- "$0")" && pwd)
 scratch=$(mktemp -d)
-trap 'rm -f -- "$scratch/docker" "$scratch/flock" "$scratch/curl" "$scratch/runner" "$scratch/.env" "$scratch/compose.yml" "$scratch/calls" "$scratch/.application-release.lock" "$scratch/.previous-app-image" "$scratch/.previous-app-image.tmp"; rmdir -- "$scratch"' EXIT
+trap 'rm -f -- "$scratch/docker" "$scratch/flock" "$scratch/curl" "$scratch/runner" "$scratch/.env" "$scratch/compose.yml" "$scratch/calls" "$scratch/.application-release.lock" "$scratch/.previous-app-image" "$scratch/.previous-app-image.tmp" "$scratch/.ci-app-image.json"; rmdir -- "$scratch"' EXIT
 
 # This copy targets the scratch directory and only invokes the fake Docker CLI.
 sed 's|^dir=/data/endpoint-sentinel/deployment$|dir=$MOCK_DEPLOY_DIR|' "$source_dir/deploy-app.sh" > "$scratch/runner"
 touch "$scratch/.env" "$scratch/compose.yml"
 export MOCK_DEPLOY_DIR="$scratch"
-export MOCK_REPO=ghcr.io/namit2405/endpoint-sentinel
+export MOCK_REPO=ghcr.io/namit2405/endpoint-sentinel-production
 printf -v digest 'a%.0s' {1..64}
 export MOCK_PREVIOUS="$MOCK_REPO@sha256:$digest"
 printf -v digest 'b%.0s' {1..64}
@@ -35,15 +35,17 @@ printf '%s %s\n' "${ENDPOINT_IMAGE:-none}" "$*" >> "$MOCK_DEPLOY_DIR/calls"
 case "$1 $2" in
   'inspect --format')
     case "$3" in
+      *com.docker.compose.project.config_files*) echo "$MOCK_DEPLOY_DIR/compose.yml" ;;
       *com.docker.compose.project*) echo deployment ;;
       *com.docker.compose.service*) echo endpoint-sentinel ;;
       '{{.State.Running}}') echo true ;;
       '{{.Image}}') echo 'sha256:0123456789abcdef' ;;
+      '{{json .Mounts}}') echo '[{"Type":"volume","Name":"endpoint_reports","Destination":"/app/Backend/Reports"},{"Type":"volume","Name":"endpoint_static","Destination":"/app/Backend/staticfiles"}]' ;;
       '{{json .Config.Env}}')
         if [[ "${MOCK_CREDENTIAL_DRIFT:-0}" == 1 ]]; then
-          printf '%s\n' '["DB_HOST=endpoint-postgres","DB_NAME=endpoint_sentinel","DB_PORT=5432","WG_PASSWORD=changed$example"]'
+          printf '%s\n' '["DB_HOST=endpoint-postgres","DB_NAME=endpoint_sentinel","DB_PORT=5432","DB_USER=endpoint_app","WG_PASSWORD=changed$example"]'
         else
-          printf '%s\n' '["DB_HOST=endpoint-postgres","DB_NAME=endpoint_sentinel","DB_PORT=5432","WG_PASSWORD=mock$example"]'
+          printf '%s\n' '["DB_HOST=endpoint-postgres","DB_NAME=endpoint_sentinel","DB_PORT=5432","DB_USER=endpoint_app","WG_PASSWORD=mock$example"]'
         fi
         ;;
       *'{{json .Mounts}}'*) echo 'unchanged database id, mount and network' ;;
@@ -51,16 +53,18 @@ case "$1 $2" in
     esac
     ;;
   'network inspect'|'tag sha256:0123456789abcdef') ;;
-  'image inspect') echo "$MOCK_PREVIOUS" ;;
+  'image inspect') if [[ "$3" == --format && "$4" == '{{.Id}}' ]]; then echo 'sha256:0123456789abcdef'; else echo "$MOCK_PREVIOUS"; fi ;;
   'compose --project-directory')
-    case "$8 $9" in
+    shift 7
+    while [[ "${1:-}" == --file ]]; do shift 2; done
+    case "$1 $2" in
       'config --services')
         echo endpoint-sentinel
         if [[ "${MOCK_EXTRA_SERVICE:-0}" == 1 ]]; then echo endpoint-postgres; fi
         ;;
       'config --format')
         cat <<'JSON'
-{"services":{"endpoint-sentinel":{"container_name":"endpoint-sentinel","environment":{"DB_HOST":"endpoint-postgres","DB_NAME":"endpoint_sentinel","DB_PORT":"5432","WG_PASSWORD":"mock$example"},"ports":[{"published":"8001","target":8001,"host_ip":"127.0.0.1"}],"volumes":[{"type":"volume","source":"endpoint_reports","target":"/app/Backend/Reports"},{"type":"volume","source":"endpoint_static","target":"/app/Backend/staticfiles"}],"networks":{"endpoint-network":{}}}},"networks":{"endpoint-network":{"external":true,"name":"deployment_endpoint-network"}}}
+{"services":{"endpoint-sentinel":{"container_name":"endpoint-sentinel","environment":{"DB_HOST":"endpoint-postgres","DB_NAME":"endpoint_sentinel","DB_PORT":"5432","DB_USER":"endpoint_app","WG_PASSWORD":"mock$example"},"ports":[{"published":"8001","target":8001,"host_ip":"127.0.0.1"}],"volumes":[{"type":"volume","source":"endpoint_reports","target":"/app/Backend/Reports"},{"type":"volume","source":"endpoint_static","target":"/app/Backend/staticfiles"}],"networks":{"endpoint-network":{}}}},"networks":{"endpoint-network":{"external":true,"name":"deployment_endpoint-network"}},"volumes":{"endpoint_reports":{"name":"endpoint_reports"},"endpoint_static":{"name":"endpoint_static"}}}
 JSON
         ;;
       'pull endpoint-sentinel') ;;

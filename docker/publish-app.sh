@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-registry=ghcr.io/namit2405/endpoint-sentinel
+registry=ghcr.io/namit2405/endpoint-sentinel-production
 [[ "${BASELINE_IMAGE:-}" =~ ^ghcr\.io/namit2405/[a-z0-9][a-z0-9._-]*@sha256:[0-9a-f]{64}$ ]] ||
     { echo 'Configure the approved signed Windows baseline by GHCR digest.' >&2; exit 2; }
 [[ "${BASELINE_CATALOG_SHA256:-}" =~ ^[0-9a-f]{64}$ && "${BASELINE_BOOTSTRAP_SHA256:-}" =~ ^[0-9a-f]{64}$ ]] ||
@@ -29,6 +29,6 @@ bash docker/smoke-release-image.sh "$release_tag"
 docker push "$release_tag"
 image=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$release_tag" |
     awk -v prefix="$registry@sha256:" 'index($0, prefix) == 1 { print; exit }')
-[[ "$image" =~ ^ghcr\.io/namit2405/endpoint-sentinel@sha256:[0-9a-f]{64}$ ]] ||
+[[ "$image" =~ ^ghcr\.io/namit2405/endpoint-sentinel-production@sha256:[0-9a-f]{64}$ ]] ||
     { echo 'Registry digest could not be verified.' >&2; exit 1; }
 printf 'image=%s\n' "$image" >> "$GITHUB_OUTPUT"

@@ -20,19 +20,27 @@ on:
         required: false
       DEPLOY_HOST_FINGERPRINT:
         required: false
+      GHCR_USERNAME:
+        required: false
+      GHCR_READ_TOKEN:
+        required: false
   workflow_dispatch:
     inputs:
       image:
-        description: Reviewed immutable ghcr.io/namit2405/endpoint-sentinel image digest
+        description: Reviewed immutable private production image digest
         required: false
         type: string
       operation:
         description: Application operation
         required: true
         type: choice
-        options: [deploy, rollback, backup-before-0028, install-reviewed-runner]
+        options: [deploy, rollback, backup-before-0028, install-reviewed-runner, migrate-0028]
+      rollback_image:
+        description: Exact current rollback digest for migration 0028
+        required: false
+        type: string
       authorization:
-        description: Enter APPROVE APPLICATION ONLY, VERIFY BACKUP ONLY, or INSTALL REVIEWED RUNNER ONLY
+        description: Enter the authorization phrase for the selected operation
         required: true
         type: string
 
@@ -49,6 +57,8 @@ jobs:
       github.repository == 'namit2405/Endpoint-Sentinel' && github.ref == 'refs/heads/main' && (
         (github.event_name == 'workflow_dispatch' && inputs.authorization == 'APPROVE APPLICATION ONLY' &&
          (inputs.operation == 'deploy' || inputs.operation == 'rollback')) ||
+        (github.event_name == 'workflow_dispatch' && github.ref_protected && inputs.operation == 'migrate-0028' &&
+         inputs.authorization == 'APPROVE MIGRATION 0028 ONLY') ||
         (github.event_name == 'push' && github.ref_protected && vars.AUTO_DEPLOY_PRODUCTION == 'true' &&
          inputs.operation == 'deploy' && inputs.commit == github.sha))
     # The production environment admits only main; the ruleset requires the CI checks.
@@ -60,6 +70,7 @@ jobs:
           RELEASE_IMAGE: ${{ inputs.image }}
           RELEASE_OPERATION: ${{ inputs.operation }}
           RELEASE_COMMIT: ${{ inputs.commit }}
+          RELEASE_ROLLBACK: ${{ inputs.rollback_image }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
@@ -67,8 +78,13 @@ jobs:
           DEPLOY_HOST_FINGERPRINT: ${{ secrets.DEPLOY_HOST_FINGERPRINT || vars.DEPLOY_HOST_FINGERPRINT }}
         run: |
           set -euo pipefail
-          [[ "$RELEASE_IMAGE" =~ ^ghcr\.io/namit2405/endpoint-sentinel@sha256:[0-9a-f]{64}$ ]]
-          [[ "$RELEASE_OPERATION" == deploy || "$RELEASE_OPERATION" == rollback ]]
+          digest_pattern='^ghcr\.io/namit2405/endpoint-sentinel-production@sha256:[0-9a-f]{64}$'
+          [[ "$RELEASE_IMAGE" =~ $digest_pattern ]]
+          if [[ "$RELEASE_OPERATION" == migrate-0028 ]]; then
+            [[ "$RELEASE_ROLLBACK" =~ $digest_pattern ]]
+          else
+            [[ "$RELEASE_OPERATION" == deploy || "$RELEASE_OPERATION" == rollback ]]
+          fi
           if [[ -z "$DEPLOY_HOST" || -z "$DEPLOY_USER" || -z "$DEPLOY_SSH_KEY" || -z "$DEPLOY_HOST_FINGERPRINT" ]]; then
             echo 'Production SSH configuration is incomplete.' >&2
             exit 1
@@ -85,16 +101,26 @@ jobs:
         env:
           RELEASE_IMAGE: ${{ inputs.image }}
           RELEASE_OPERATION: ${{ inputs.operation }}
+          RELEASE_ROLLBACK: ${{ inputs.rollback_image }}
+          REGISTRY_USER: ${{ secrets.GHCR_USERNAME }}
+          REGISTRY_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
         with:
           host: ${{ secrets.DEPLOY_HOST }}
           username: ${{ secrets.DEPLOY_USER }}
           key: ${{ secrets.DEPLOY_SSH_KEY }}
           fingerprint: ${{ secrets.DEPLOY_HOST_FINGERPRINT || vars.DEPLOY_HOST_FINGERPRINT }}
-          envs: RELEASE_IMAGE,RELEASE_OPERATION
+          envs: RELEASE_IMAGE,RELEASE_OPERATION,RELEASE_ROLLBACK,REGISTRY_USER,REGISTRY_READ_TOKEN
           command_timeout: 10m
           script: |
             set -eu
-            bash /data/endpoint-sentinel/deployment/deploy-app.sh "$RELEASE_OPERATION" "$RELEASE_IMAGE"
+            test "$(hostname -s | tr '[:upper:]' '[:lower:]')" = sa-webserver01
+            test -n "$REGISTRY_USER" && test -n "$REGISTRY_READ_TOKEN"
+            umask 077
+            export DOCKER_CONFIG=$(mktemp -d)
+            trap 'rm -f -- "$DOCKER_CONFIG/config.json"; rmdir "$DOCKER_CONFIG"' EXIT
+            printf '%s' "$REGISTRY_READ_TOKEN" | docker login ghcr.io --username "$REGISTRY_USER" --password-stdin >/dev/null
+            unset REGISTRY_READ_TOKEN REGISTRY_USER
+            bash /data/endpoint-sentinel/deployment/deploy-app.sh "$RELEASE_OPERATION" "$RELEASE_IMAGE" "$RELEASE_ROLLBACK"
 
   backup-before-migration:
     if: >-
@@ -169,8 +195,16 @@ jobs:
             printf '%s' "$RUNNER_BYTES" | base64 -d > "$tmp"
             test "$(sha256sum "$tmp" | cut -d ' ' -f1)" = "$RUNNER_HASH"
             bash -n "$tmp"
+            exec 9>.application-release.lock
+            flock -n 9
             if test -e deploy-app.sh; then
-              test "$(sha256sum deploy-app.sh | cut -d ' ' -f1)" = "$RUNNER_HASH"
+              installed=$(sha256sum deploy-app.sh | cut -d ' ' -f1)
+              if test "$installed" != "$RUNNER_HASH"; then
+                test "$installed" = 155f7b2cf6e9d84701e537d812e29cfcda2b7b21b66d35456a5b864e04714bb1
+                test -e "deploy-app.sh.retained-$installed" || ln deploy-app.sh "deploy-app.sh.retained-$installed"
+                chmod 0755 "$tmp"
+                mv -f -- "$tmp" deploy-app.sh
+              fi
               test -x deploy-app.sh
             else
               chmod 0755 "$tmp"

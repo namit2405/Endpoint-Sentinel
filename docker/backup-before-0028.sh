@@ -105,7 +105,7 @@ else
 fi
 app_image=$(docker inspect --format '{{.Image}}' "$app")
 if docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$app_image" |
-    grep -Eq '^ghcr\.io/namit2405/endpoint-sentinel@sha256:[0-9a-f]{64}$'; then
+    grep -Eq '^ghcr\.io/namit2405/endpoint-sentinel-production@sha256:[0-9a-f]{64}$'; then
     echo 'Current application has an immutable registry rollback reference.'
 else
     echo 'Current application needs an approved immutable registry rollback reference.'
