@@ -107,15 +107,35 @@ valid = (
 if not valid:
     sys.exit("Unexpected Compose network, service, port or volume configuration.")
 
-running_env = json.loads(subprocess.check_output([
-    "docker", "inspect", "--format", "{{json .Config.Env}}", "endpoint-sentinel"
-], text=True))
-running = dict(item.split("=", 1) for item in running_env)
 live_mounts = json.loads(subprocess.check_output([
     "docker", "inspect", "--format", "{{json .Mounts}}", "endpoint-sentinel"
 ], text=True))
 if volumes != {(entry["Type"], entry.get("Name"), entry["Destination"]) for entry in live_mounts}:
     sys.exit("Application volume names differ from the running container.")
+'
+
+# Compose config can escape literal dollar signs when serializing JSON. Read
+# the effective environment using the same Compose run path as the release.
+# The probe never starts the application and keeps all values out of logs.
+verify_protected_environment() {
+    python3 -c '
+import json, subprocess, sys
+
+running_env = json.loads(subprocess.check_output([
+    "docker", "inspect", "--format", "{{json .Config.Env}}", "endpoint-sentinel"
+], text=True))
+running = dict(item.split("=", 1) for item in running_env)
+probe = subprocess.run([
+    *sys.argv[1:], "run", "--rm", "-T", "--no-deps", "--pull", "never",
+    "--entrypoint", "python", "endpoint-sentinel", "-c",
+    "import json, os; print(json.dumps(dict(os.environ)))",
+], capture_output=True, text=True)
+if probe.returncode:
+    sys.exit("Could not verify effective Compose settings. Probe output withheld.")
+try:
+    environment = json.loads(probe.stdout)
+except ValueError:
+    sys.exit("Unexpected effective Compose settings output. Probe output withheld.")
 protected_prefixes = ("DB_", "B2_", "FILEBASE_", "WG_", "WINDOWS_", "AWS_")
 protected_keys = {
     "SECRET_KEY", "HEARTBEAT_API_KEY", "AGENT_PUBLIC_ORIGIN", "REPORT_STORAGE",
@@ -123,8 +143,12 @@ protected_keys = {
 }
 if any(running.get(key) != environment.get(key) for key in running.keys() | environment.keys()
        if key in protected_keys or key.startswith(protected_prefixes)):
-    sys.exit("Protected application settings differ from the running container. Review the host Compose configuration.")
-'
+    sys.exit("Protected runtime settings differ from the running container. Review the host Compose configuration.")
+if str(environment.get("WINDOWS_AGENT_UPDATES_ENABLED", "false")).lower() not in {"false", "0", "no", "off"}:
+    sys.exit("Automatic Windows updates must remain disabled.")
+' "${compose[@]}"
+}
+verify_protected_environment
 
 # A production rollback must satisfy the same Compose health check. Validate
 # the retained image without launching its entrypoint or changing the schema.
@@ -140,6 +164,7 @@ select_image "$target"
 if [[ "$operation" == deploy ]] || ! docker image inspect "$target" >/dev/null 2>&1; then
     "${compose[@]}" pull "$app"
 fi
+verify_protected_environment
 if [[ "$operation" == migrate-0028 ]]; then
     validate_backup=$(find "$dir/../backups/" -maxdepth 1 -type f -name 'endpoint_sentinel-pre-0028.*.dump.sha256' \
         -mmin -240 -printf '%T@ %p\n' | sort -nr | sed -n '1s/^[^ ]* //p')

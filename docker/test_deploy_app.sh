@@ -45,7 +45,7 @@ case "$1 $2" in
         if [[ "${MOCK_CREDENTIAL_DRIFT:-0}" == 1 ]]; then
           printf '%s\n' '["DB_HOST=endpoint-postgres","DB_NAME=endpoint_sentinel","DB_PORT=5432","DB_USER=endpoint_app","WG_PASSWORD=changed$example"]'
         else
-          printf '%s\n' '["DB_HOST=endpoint-postgres","DB_NAME=endpoint_sentinel","DB_PORT=5432","DB_USER=endpoint_app","WG_PASSWORD=mock$example"]'
+          printf '%s\n' '["DB_HOST=endpoint-postgres","DB_NAME=endpoint_sentinel","DB_PORT=5432","DB_USER=endpoint_app","WG_PASSWORD=mock$example${LOOKUP}$$"]'
         fi
         ;;
       *'{{json .Mounts}}'*) echo 'unchanged database id, mount and network' ;;
@@ -64,12 +64,19 @@ case "$1 $2" in
         ;;
       'config --format')
         cat <<'JSON'
-{"services":{"endpoint-sentinel":{"container_name":"endpoint-sentinel","environment":{"DB_HOST":"endpoint-postgres","DB_NAME":"endpoint_sentinel","DB_PORT":"5432","DB_USER":"endpoint_app","WG_PASSWORD":"mock$example"},"ports":[{"published":"8001","target":8001,"host_ip":"127.0.0.1"}],"volumes":[{"type":"volume","source":"endpoint_reports","target":"/app/Backend/Reports"},{"type":"volume","source":"endpoint_static","target":"/app/Backend/staticfiles"}],"networks":{"endpoint-network":{}}}},"networks":{"endpoint-network":{"external":true,"name":"deployment_endpoint-network"}},"volumes":{"endpoint_reports":{"name":"endpoint_reports"},"endpoint_static":{"name":"endpoint_static"}}}
+{"services":{"endpoint-sentinel":{"container_name":"endpoint-sentinel","environment":{"DB_HOST":"endpoint-postgres","DB_NAME":"endpoint_sentinel","DB_PORT":"5432","DB_USER":"endpoint_app","WG_PASSWORD":"mock$$example$${LOOKUP}$$$$"},"ports":[{"published":"8001","target":8001,"host_ip":"127.0.0.1"}],"volumes":[{"type":"volume","source":"endpoint_reports","target":"/app/Backend/Reports"},{"type":"volume","source":"endpoint_static","target":"/app/Backend/staticfiles"}],"networks":{"endpoint-network":{}}}},"networks":{"endpoint-network":{"external":true,"name":"deployment_endpoint-network"}},"volumes":{"endpoint_reports":{"name":"endpoint_reports"},"endpoint_static":{"name":"endpoint_static"}}}
 JSON
         ;;
       'pull endpoint-sentinel') ;;
       'run --rm')
-        if [[ "${!#}" == --help && "${MOCK_NO_ROLLBACK_PROBE:-0}" == 0 ]]; then
+        if [[ "${!#}" == *'json.dumps(dict(os.environ))'* ]]; then
+            [[ "${MOCK_ENV_PROBE_FAIL:-0}" == 0 ]] || exit 94
+            if [[ "${MOCK_TARGET_ENV_DRIFT:-0}" == 1 && "$ENDPOINT_IMAGE" == "$MOCK_TARGET" ]]; then
+                echo '{"DB_HOST":"endpoint-postgres","DB_NAME":"endpoint_sentinel","DB_PORT":"5432","DB_USER":"endpoint_app","WG_PASSWORD":"wrong"}'
+            else
+                echo '{"DB_HOST":"endpoint-postgres","DB_NAME":"endpoint_sentinel","DB_PORT":"5432","DB_USER":"endpoint_app","WG_PASSWORD":"mock$example${LOOKUP}$$"}'
+            fi
+        elif [[ "${!#}" == --help && "${MOCK_NO_ROLLBACK_PROBE:-0}" == 0 ]]; then
             echo 'usage: verify_runtime [--http]'
         fi
         ;;
@@ -101,7 +108,15 @@ if grep -Eq ' (up|run|pull) ' "$scratch/calls"; then exit 1; fi
 
 : > "$scratch/calls"
 if MOCK_CREDENTIAL_DRIFT=1 bash "$scratch/runner" deploy "$MOCK_TARGET"; then exit 1; fi
-if grep -Eq ' (up|run|pull) ' "$scratch/calls"; then exit 1; fi
+if grep -Eq ' (up|pull) ' "$scratch/calls"; then exit 1; fi
+
+: > "$scratch/calls"
+if MOCK_ENV_PROBE_FAIL=1 bash "$scratch/runner" deploy "$MOCK_TARGET"; then exit 1; fi
+if grep -Eq ' (up|pull) ' "$scratch/calls"; then exit 1; fi
+
+: > "$scratch/calls"
+if MOCK_TARGET_ENV_DRIFT=1 bash "$scratch/runner" deploy "$MOCK_TARGET"; then exit 1; fi
+if grep -Eq ' up ' "$scratch/calls"; then exit 1; fi
 
 : > "$scratch/calls"
 if MOCK_NO_ROLLBACK_PROBE=1 bash "$scratch/runner" deploy "$MOCK_TARGET"; then exit 1; fi
