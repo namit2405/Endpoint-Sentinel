@@ -10,6 +10,7 @@ TELEMETRY_MAX_AGE = timedelta(minutes=2)
 AUDIT_MAX_AGE = timedelta(hours=48)
 LAST_COMPLETE_HEALTH = "last_complete_health_v1"
 DASHBOARD_FIELDS = ("cpu_percent", "memory_percent", "disk_percent", "uptime_seconds")
+UTILIZATION_DEDUCTIONS = (("CPU usage", 30), ("RAM usage", 30), ("Disk usage", 25))
 
 
 def utilization_averages(endpoint_ids, at):
@@ -70,23 +71,14 @@ def assess_health(endpoint, at, audit, averages=None):
     if reasons:
         return result
 
-    rules = (
-        ("CPU usage", values["cpu_percent"], ((95, 30), (85, 20), (75, 10))),
-        ("RAM usage", values["memory_percent"], ((95, 30), (85, 20), (75, 10))),
-        ("Disk usage", disk, ((95, 25), (90, 20), (85, 15), (80, 10), (75, 5))),
-    )
-    for label, value, thresholds in rules:
-        points = next((points for threshold, points in thresholds if value >= threshold), 0)
-        if points:
+    readings = (values["cpu_percent"], values["memory_percent"], disk)
+    for (label, points), value in zip(UTILIZATION_DEDUCTIONS, readings):
+        if 95 <= value <= 100:
             result["deductions"].append({"reason": label, "points": points})
     score = max(0, min(100, security) - sum(item["points"] for item in result["deductions"]))
-    for limit, reason in (
-        (74, "Firewall or antivirus is off" if not (firewall and antivirus) else None),
-        (49, "Disk usage reached 95%" if disk >= 95 else None),
-    ):
-        if reason:
-            result["caps"].append({"reason": reason, "limit": limit, "points": max(0, score - limit)})
-            score = min(score, limit)
+    if not (firewall and antivirus):
+        result["caps"].append({"reason": "Firewall or antivirus is off", "limit": 74, "points": max(0, score - 74)})
+        score = min(score, 74)
     result.update(score=score, status="critical" if score < 50 else "warning" if score < 75 else "healthy")
     return result
 
@@ -142,22 +134,10 @@ def calculate_health_score(
         return None, "unknown"
     if any(value is None for value in values):
         return None, "incomplete"
-    deductions = 0
-
-    for value in (cpu_percent, memory_percent):
-        if value >= 95:
-            deductions += 30
-        elif value >= 85:
-            deductions += 20
-        elif value >= 75:
-            deductions += 10
-
-    if disk_percent >= 95:
-        deductions += 25
-    elif disk_percent >= 85:
-        deductions += 15
-    elif disk_percent >= 75:
-        deductions += 5
+    deductions = sum(
+        points for (_, points), value in zip(UTILIZATION_DEDUCTIONS, values)
+        if 95 <= value <= 100
+    )
 
     if firewall_active is False:
         deductions += 15
@@ -165,7 +145,7 @@ def calculate_health_score(
         deductions += 15
 
     score = max(0, 100 - deductions)
-    if disk_percent >= 95 or not (firewall_active and antivirus_active):
+    if not (firewall_active and antivirus_active):
         score = min(score, 74)
     status = "critical" if score < 50 else "warning" if score < 75 else "healthy"
     return score, status

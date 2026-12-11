@@ -39,7 +39,6 @@ import {
   Server,
   ShieldAlert,
   ShieldCheck,
-  ShieldX,
   WifiOff,
 } from "lucide-react";
 import { useMemo, useState } from "react";
@@ -235,7 +234,7 @@ export default function OverviewPage() {
 
   const healthKpis: {
     label: string;
-    health: ScoredHealthStatus;
+    health: Exclude<ScoredHealthStatus, "critical">;
     icon: React.ReactNode;
     range: string;
     ocid: string;
@@ -251,15 +250,8 @@ export default function OverviewPage() {
       label: "At-risk Endpoints",
       health: "warning",
       icon: <ShieldAlert className="size-5" />,
-      range: "50–74",
+      range: "Below 75",
       ocid: "overview.risk.warning",
-    },
-    {
-      label: "Critical Endpoints",
-      health: "critical",
-      icon: <ShieldX className="size-5" />,
-      range: "Below 50",
-      ocid: "overview.risk.critical",
     },
   ];
   const { healthCounts } = summary;
@@ -295,9 +287,9 @@ export default function OverviewPage() {
 
       {/* System health KPI row */}
       <section aria-label="System health summary">
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           {loading
-            ? ["risk-1", "risk-2", "risk-3"].map((k) => <KpiSkeleton key={k} />)
+            ? ["risk-1", "risk-2"].map((k) => <KpiSkeleton key={k} />)
             : healthKpis.map((kpi) => {
                 const online = healthCounts[kpi.health];
                 const offline = healthCounts[`offline-${kpi.health}`];

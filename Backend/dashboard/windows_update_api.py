@@ -323,6 +323,8 @@ def dashboard_updates(request):
     if not company and not request.user.is_superuser:
         return failure("Company update administrator required", 403)
     if not updates.enabled():
+        if request.method == "GET":
+            return JsonResponse({"enabled": False})
         return failure("Windows updates disabled", 404)
     if request.method == "GET":
         return JsonResponse(dashboard_state(request, company))

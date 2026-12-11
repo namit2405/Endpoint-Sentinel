@@ -56,7 +56,7 @@ export interface RawData {
 
 export type ScoredHealthStatus = "healthy" | "warning" | "critical";
 export type HealthStatus = ScoredHealthStatus | "unknown" | "incomplete" | "stale";
-export type HealthCategory = ScoredHealthStatus | "unscored";
+export type HealthCategory = "healthy" | "warning" | "unscored";
 export type EndpointHealthGroup = HealthCategory | `offline-${HealthCategory}`;
 export type HealthFilter = "all" | EndpointHealthGroup;
 

@@ -131,7 +131,8 @@ const liveRoute = createRoute({
     const { status, health } = search;
     return {
       status: status === "all" || status === "online" || status === "offline" ? status : undefined,
-      health: HEALTH_OPTIONS.find((option) => option.value === health)?.value,
+      health: health === "critical" ? "warning" : health === "offline-critical" ? "offline-warning"
+        : HEALTH_OPTIONS.find((option) => option.value === health)?.value,
     };
   },
   component: LiveStatusPage,

@@ -84,6 +84,18 @@ class WindowsUpdateProtocolTests(TestCase):
             **({"cpu_percent": 8} if measurements else {"os": "Windows Server"}),
         }, self.agent(version))
 
+    @override_settings(WINDOWS_AGENT_UPDATES_ENABLED=False)
+    def test_disabled_dashboard_explains_state_without_enabling_management(self):
+        self.assertEqual(self.client.get(DASHBOARD).status_code, 401)
+        self.assertEqual(self.client.get(DASHBOARD, HTTP_AUTHORIZATION=self.owner["HTTP_AUTHORIZATION"]).status_code, 403)
+        response = self.client.get(DASHBOARD, **self.owner)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"enabled": False})
+        self.assertEqual(self.post(DASHBOARD, {"action": "policy", "automatic": True}, self.owner).status_code, 404)
+        self.assertEqual(self.post(UPDATE, {"action": "check"}, self.agent("2.1.3")).status_code, 404)
+        self.policy.refresh_from_db()
+        self.assertFalse(self.policy.automatic)
+
     def test_bridge_offline_assignment_and_versioned_automatic_followup(self):
         self.policy.pilot_release = self.release("2.1.3")
         self.policy.stable_release = self.release("2.1.4")

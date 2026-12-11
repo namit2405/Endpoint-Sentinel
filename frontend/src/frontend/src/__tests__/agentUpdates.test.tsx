@@ -5,6 +5,14 @@ import AgentUpdatesPage, { type AgentUpdatesState } from "@/pages/AgentUpdatesPa
 
 afterEach(() => vi.restoreAllMocks());
 
+it("explains disabled Windows updates and hides deployment controls", async () => {
+  vi.spyOn(apiClient, "getAgentUpdates").mockResolvedValue({ enabled: false });
+  render(<AgentUpdatesPage />);
+  expect(await screen.findByRole("heading", { name: "Windows agent updates are disabled" })).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Publish release|Update selected|Save update policy/ })).not.toBeInTheDocument();
+});
+
 it("displays an unverified target and assigns only the selected device", async () => {
   const state: AgentUpdatesState = {
     enabled: true, can_publish: false, backend_version: "backend-lab",

@@ -31,7 +31,7 @@ export function HealthScoreDetails({ endpoint }: { endpoint: EndpointStatus }) {
         {details ? (
           <div className="space-y-4 text-sm">
             <p className="font-semibold">{details.score === null ? (offline ? "No recorded score" : "Incomplete")
-              : `${details.score}/100 · ${details.status === "warning" ? "At risk" : details.status === "critical" ? "Critical" : "Healthy"}`}</p>
+              : `${details.score}/100 · ${details.score < 75 ? "At risk" : "Healthy"}`}</p>
             <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-2">
               <dt>Security health</dt><dd>{details.security_score === null ? "Unavailable" : `${details.security_score}/100`}</dd>
               <dt>CPU {details.cpu_averaged ? "(2-minute average)" : "(latest reading)"}</dt><dd>{formatPercent(details.cpu_percent)}</dd>

@@ -129,9 +129,10 @@ class AgentTelemetryTests(TestCase):
 
     def test_health_requires_all_four_aspects_and_flags_disabled_security(self):
         self.assertEqual(calculate_health_score(0, 0, 0, True, True), (100, "healthy"))
+        self.assertEqual(calculate_health_score(94.99, 94.99, 94.99, True, True), (100, "healthy"))
         self.assertEqual(calculate_health_score(95, 0, 0, True, True), (70, "warning"))
         self.assertEqual(calculate_health_score(0, 95, 0, True, True), (70, "warning"))
-        self.assertEqual(calculate_health_score(0, 0, 95, True, True), (74, "warning"))
+        self.assertEqual(calculate_health_score(0, 0, 95, True, True), (75, "healthy"))
         self.assertEqual(calculate_health_score(0, 0, 0, False, True), (74, "warning"))
         self.assertEqual(calculate_health_score(95, 95, 95, True, True), (15, "critical"))
         self.assertEqual(calculate_health_score(95, 95, None, True, True), (None, "incomplete"))
@@ -244,15 +245,23 @@ class WindowsEnrollmentTests(TestCase):
         self.endpoint.telemetry_observed_at = {name: stamp.isoformat() for name in telemetry}
         audit = EndpointReport(report_date=stamp - timedelta(hours=1), risk_score=75)
         result = assess_health(self.endpoint, stamp, audit, {"cpu": 67, "ram": 50})
-        self.assertEqual((result["score"], result["status"]), (65, "warning"))
-        self.assertEqual(result["deductions"], [{"reason": "Disk usage", "points": 10}])
+        self.assertEqual((result["score"], result["status"]), (75, "healthy"))
+        self.assertEqual(result["deductions"], [])
 
         self.endpoint.os = "Windows"
         self.endpoint.disk_details = [{"drive": "D:", "percent": 95}]
         self.endpoint.telemetry_observed_at["disk_details"] = stamp.isoformat()
         audit.risk_score = 100
         result = assess_health(self.endpoint, stamp, audit, {"cpu": 67, "ram": 50})
-        self.assertEqual((result["score"], result["disk_drive"], result["caps"][0]["points"]), (49, "D:", 26))
+        self.assertEqual((result["score"], result["disk_drive"], result["caps"]), (75, "D:", []))
+        self.assertEqual(result["deductions"], [{"reason": "Disk usage", "points": 25}])
+
+        self.endpoint.firewall_active = False
+        result = assess_health(self.endpoint, stamp, audit, {"cpu": 67, "ram": 50})
+        self.assertEqual((result["score"], result["status"], result["caps"][0]["limit"]), (74, "warning", 74))
+        self.endpoint.firewall_active = True
+        result = assess_health(self.endpoint, stamp, audit, {"cpu": 95, "ram": 100})
+        self.assertEqual((result["score"], [item["points"] for item in result["deductions"]]), (15, [30, 30, 25]))
 
         audit.report_date = stamp - timedelta(hours=49)
         self.assertIn("Security audit older than 48 hours", assess_health(self.endpoint, stamp, audit)["missing"])

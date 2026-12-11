@@ -135,8 +135,8 @@ export function getDashboardSummary(
   endpoints: EndpointStatus[],
 ): DashboardSummary {
   const emptyHealthCounts = {
-    healthy: 0, warning: 0, critical: 0, unscored: 0,
-    "offline-healthy": 0, "offline-warning": 0, "offline-critical": 0, "offline-unscored": 0,
+    healthy: 0, warning: 0, unscored: 0,
+    "offline-healthy": 0, "offline-warning": 0, "offline-unscored": 0,
   };
   try {
     const cutoff = Date.now();

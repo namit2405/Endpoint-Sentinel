@@ -32,8 +32,8 @@ describe("Inventory page", () => {
     const headings = screen.getAllByRole("columnheader").map((cell) => cell.textContent);
     expect(headings[headings.indexOf("IP") + 1]).toBe("Users");
     expect(headings).not.toContain("Updates");
-    expect(screen.getByText("lab-console (Active)")).toHaveClass("text-green-700");
-    expect(screen.getByText("lab-remote (Disconnected)")).toHaveClass("text-destructive");
+    expect(screen.getByText("lab-console (Active)")).not.toHaveClass("text-green-700");
+    expect(screen.getByText("lab-remote (Disconnected)")).not.toHaveClass("text-destructive");
     expect(screen.getByText("Disk Usage")).toBeInTheDocument();
     expect(
       screen.queryByText("00:1A:2B:3C:4D:01"),

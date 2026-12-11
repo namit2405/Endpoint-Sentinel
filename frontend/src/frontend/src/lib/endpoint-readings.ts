@@ -4,12 +4,10 @@ import type { EndpointHealthGroup, EndpointStatus, HealthCategory, HealthFilter 
 export const HEALTH_OPTIONS: { value: HealthFilter; label: string }[] = [
   { value: "all", label: "All Health Scores" },
   { value: "healthy", label: "Healthy (75–100)" },
-  { value: "warning", label: "At risk (50–74)" },
-  { value: "critical", label: "Critical (below 50)" },
+  { value: "warning", label: "At risk (below 75)" },
   { value: "unscored", label: "No health score" },
   { value: "offline-healthy", label: "Offline · Last healthy" },
   { value: "offline-warning", label: "Offline · Last at risk" },
-  { value: "offline-critical", label: "Offline · Last critical" },
   { value: "offline-unscored", label: "Offline · No recorded score" },
 ];
 
@@ -17,7 +15,7 @@ export function endpointHealthGroup(endpoint: EndpointStatus, now: number): Endp
   const offline = connectionStatus(endpoint.last_seen, now) === "offline";
   const score = offline ? endpoint.last_reported_health?.health_score : endpoint.health_score;
   const category: HealthCategory = score == null || !Number.isFinite(score) ? "unscored"
-    : score < 50 ? "critical" : score < 75 ? "warning" : "healthy";
+    : score < 75 ? "warning" : "healthy";
   return offline ? `offline-${category}` : category;
 }
 
@@ -42,5 +40,6 @@ export function isStaleReading(endpoint: EndpointStatus, field: string) {
 
 export function displayedHealthStatus(endpoint: EndpointStatus) {
   const status = displayedHealthReadings(endpoint).health_status;
+  if (status === "critical") return "warning";
   return status === "stale" && connectionStatus(endpoint.last_seen) === "offline" ? "unknown" : status;
 }

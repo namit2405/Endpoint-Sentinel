@@ -49,8 +49,7 @@ describe("Overview page", () => {
 
   it.each([
     ["Healthy", "healthy", "13 of 20 endpoints"],
-    ["At-risk", "warning", "3 of 20 endpoints"],
-    ["Critical", "critical", "2 of 20 endpoints"],
+    ["At-risk", "warning", "5 of 20 endpoints"],
   ])("opens Current Status with the %s health score filter", async (label, filter, count) => {
     const { user } = renderApp();
 
@@ -72,10 +71,9 @@ describe("Overview page", () => {
     });
     expect(within(risk).getByText("Healthy Endpoints")).toBeInTheDocument();
     expect(within(risk).getByText("At-risk Endpoints")).toBeInTheDocument();
-    expect(within(risk).getByText("Critical Endpoints")).toBeInTheDocument();
+    expect(within(risk).queryByText("Critical Endpoints")).not.toBeInTheDocument();
     expect(within(risk).getByRole("link", { name: /Healthy Endpoints: 13.*12 online.*1 offline/ })).toBeInTheDocument();
-    expect(within(risk).getByRole("link", { name: /At-risk Endpoints: 3.*2 online.*1 offline/ })).toBeInTheDocument();
-    expect(within(risk).getByRole("link", { name: /Critical Endpoints: 2.*1 online.*1 offline/ })).toBeInTheDocument();
+    expect(within(risk).getByRole("link", { name: /At-risk Endpoints: 5.*3 online.*2 offline/ })).toBeInTheDocument();
     expect(within(risk).getByText("1 online · 1 offline")).toBeInTheDocument();
     await user.click(within(risk).getByRole("link", { name: "No health score (2)" }));
     expect(await screen.findByText("2 of 20 endpoints")).toBeInTheDocument();

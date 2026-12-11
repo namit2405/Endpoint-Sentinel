@@ -17,13 +17,14 @@ type Device = {
   id: string; hostname: string; installed: string; verified: string | null;
   last_check: string | null; last_success: string | null; pilot: boolean; assignment: Assignment | null;
 };
-export type AgentUpdatesState = {
-  enabled: boolean; can_publish: boolean; backend_version: string;
+type EnabledAgentUpdates = {
+  enabled: true; can_publish: boolean; backend_version: string;
   releases: { version: string; notes: string; published_at: string }[];
   policy: Policy | null; devices: Device[];
   events: { kind: string; created_at: string; assignment_id: number | null; actor_id: number | null;
     detail: { reason?: string; operation?: string } }[];
 };
+export type AgentUpdatesState = EnabledAgentUpdates | { enabled: false };
 
 function displayDate(value: string | null) {
   return value ? new Date(value).toLocaleString() : "—";
@@ -43,7 +44,7 @@ function minutes(value: string) {
 const control = "block min-w-32 rounded-md border bg-background p-2";
 
 function PolicyForm({ policy, releases, disabled, submit }: {
-  policy: Policy; releases: AgentUpdatesState["releases"]; disabled: boolean;
+  policy: Policy; releases: EnabledAgentUpdates["releases"]; disabled: boolean;
   submit: (values: Record<string, unknown>) => Promise<void>;
 }) {
   return (
@@ -88,7 +89,10 @@ export default function AgentUpdatesPage() {
   const [channel, setChannel] = useState<Channel>("stable");
 
   const refresh = useCallback(async () => {
-    try { setState(await apiClient.getAgentUpdates()); }
+    try {
+      setState(await apiClient.getAgentUpdates());
+      setError("");
+    }
     catch (error) { setError(error instanceof Error ? error.message : "Agent updates unavailable"); }
   }, []);
 
@@ -113,6 +117,15 @@ export default function AgentUpdatesPage() {
 
   function batch(action: string, options: Record<string, unknown> = {}) {
     void submit({ action, channel, devices: selected, ...options });
+  }
+
+  if (state?.enabled === false) {
+    return (
+      <section role="status" className="rounded-lg border bg-card p-4 text-sm">
+        <h2 className="font-semibold">Windows agent updates are disabled</h2>
+        <p className="mt-1 text-muted-foreground">Release publishing and deployments are unavailable in this environment.</p>
+      </section>
+    );
   }
 
   const verified = state?.devices.filter((device) => device.assignment?.state === "verified").length ?? 0;
