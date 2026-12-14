@@ -51,7 +51,7 @@ import {
   SlidersHorizontal,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 
 type SortKey = "risk" | "lastSeen" | "cpu" | "memory";
 type SortDir = "asc" | "desc";
@@ -343,16 +343,9 @@ export default function InventoryPage() {
   const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS);
   const [sortKey, setSortKey] = useState<SortKey>("risk");
   const [sortDir, setSortDir] = useState<SortDir>("desc");
-  const [loading, setLoading] = useState(true);
   const [fetchingLatest, setFetchingLatest] = useState(false);
   const [fetchLatestError, setFetchLatestError] = useState<string | null>(null);
   const [fetchLatestNotice, setFetchLatestNotice] = useState<string | null>(null);
-
-  // Simulate a brief initial load so skeleton states are visible.
-  useEffect(() => {
-    const t = window.setTimeout(() => setLoading(false), 600);
-    return () => window.clearTimeout(t);
-  }, []);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -477,7 +470,8 @@ export default function InventoryPage() {
     );
   };
 
-  if (endpointsError && !hasLoaded) return <EndpointLoadError hasLoaded={false} retry={refresh} />;
+  const loading = !hasLoaded || (filtered.length === 0 && (isRefreshing || fetchingLatest));
+  if (endpointsError && !hasLoaded && !isRefreshing) return <EndpointLoadError hasLoaded={false} retry={refresh} />;
 
   return (
     <div className="min-w-0 space-y-6">

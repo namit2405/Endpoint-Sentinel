@@ -1,4 +1,5 @@
 import { connectionStatus } from "@/lib/format";
+import { EndpointLoadError } from "@/components/EndpointLoadError";
 import { Badge } from "@/components/ui/badge";
 import {
   AlertDialog,
@@ -27,7 +28,7 @@ import { useState } from "react";
 type Action = "on" | "shutdown" | "restart";
 
 export default function PowerManagementPage() {
-  const { endpoints, refresh, isRefreshing } = useEndpoints();
+  const { endpoints, refresh, isRefreshing, hasLoaded, error } = useEndpoints();
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [pendingAction, setPendingAction] = useState<{
@@ -179,7 +180,15 @@ export default function PowerManagementPage() {
               );
             })}
           </div>
-          {endpoints.length === 0 && <div className="py-10 text-center text-sm text-muted-foreground"><Power className="mx-auto mb-2 size-5" />No endpoints available.</div>}
+          {error && !hasLoaded && !isRefreshing && (
+            <EndpointLoadError hasLoaded={false} retry={refresh} />
+          )}
+          {hasLoaded && !isRefreshing && endpoints.length === 0 && (
+            <div className="py-10 text-center text-sm text-muted-foreground">
+              <Power className="mx-auto mb-2 size-5" />
+              No endpoints available.
+            </div>
+          )}
         </CardContent>
       </Card>
       <AlertDialog open={pendingAction !== null} onOpenChange={(open) => !open && setPendingAction(null)}>

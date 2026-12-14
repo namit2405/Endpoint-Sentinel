@@ -47,3 +47,10 @@ class Command(BaseCommand):
             except (URLError, TimeoutError) as exc:
                 raise CommandError("Local application readiness endpoint is unavailable.") from exc
         self.stdout.write("Database schema is ready.")
+        if settings.ENDPOINT_SENTINEL_PRODUCTION:
+            if settings.B2_IMPORT_ENABLED:
+                self.stdout.write(
+                    f"Automatic B2 audit imports enabled at {settings.B2_IMPORT_INTERVAL_SECONDS}-second intervals."
+                )
+            else:
+                self.stdout.write("Automatic B2 audit imports disabled.")

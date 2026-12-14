@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
+import { EndpointLoadError } from "@/components/EndpointLoadError";
 import {
   connectionStatus,
   formatPercent,
@@ -356,7 +357,7 @@ function FindingRow({ finding }: { finding: RiskFinding }) {
 
 export default function EndpointDetailPage() {
   const { mac } = useParams({ from: "/endpoints/$mac" });
-  const { endpoints } = useEndpoints();
+  const { endpoints, hasLoaded, isRefreshing, error, retry } = useEndpoints();
   const [diskExpanded, setDiskExpanded] = useState(false);
   const [servicesExpanded, setServicesExpanded] = useState(false);
   const [tasksExpanded, setTasksExpanded] = useState(false);
@@ -375,6 +376,10 @@ export default function EndpointDetailPage() {
   );
 
   if (!endpoint) {
+    if (isRefreshing || (!hasLoaded && !error)) {
+      return <Skeleton className="h-48 w-full" />;
+    }
+    if (error) return <EndpointLoadError hasLoaded={hasLoaded} retry={retry} />;
     return (
       <div className="space-y-6">
         <div

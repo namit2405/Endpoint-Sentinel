@@ -276,7 +276,8 @@ export default function LiveStatusPage() {
     void navigate({ to: "/compare", search: { mac: [mac] } });
   };
 
-  if (error && !hasLoaded) return <EndpointLoadError hasLoaded={false} retry={retry} />;
+  const loading = !hasLoaded || (isRefreshing && filtered.length === 0);
+  if (error && !hasLoaded && !isRefreshing) return <EndpointLoadError hasLoaded={false} retry={retry} />;
 
   return (
     <div className="space-y-6">
@@ -445,7 +446,7 @@ export default function LiveStatusPage() {
             </Select>
 
             <span className="ml-auto text-sm text-muted-foreground">
-              {filtered.length} of {endpoints.length} endpoints
+              {loading ? "Loading endpoints…" : `${filtered.length} of ${endpoints.length} endpoints`}
             </span>
           </div>
         </CardContent>
@@ -624,17 +625,21 @@ export default function LiveStatusPage() {
                       colSpan={COLUMNS.length + 1}
                       className="h-40 text-center"
                     >
-                      <div
-                        className="flex flex-col items-center gap-2"
-                        data-ocid="live_status.empty_state"
-                      >
-                        <p className="text-sm font-medium text-foreground">
-                          No endpoints match your filters
-                        </p>
-                        <p className="text-sm text-muted-foreground">
-                          Try adjusting your filters.
-                        </p>
-                      </div>
+                      {loading ? (
+                        <Skeleton className="mx-auto h-6 w-2/3 max-w-md" />
+                      ) : (
+                        <div
+                          className="flex flex-col items-center gap-2"
+                          data-ocid="live_status.empty_state"
+                        >
+                          <p className="text-sm font-medium text-foreground">
+                            No endpoints match your filters
+                          </p>
+                          <p className="text-sm text-muted-foreground">
+                            Try adjusting your filters.
+                          </p>
+                        </div>
+                      )}
                     </TableCell>
                   </TableRow>
                 )}
@@ -643,7 +648,7 @@ export default function LiveStatusPage() {
           </div>
 
           {/* Pagination */}
-          <div className="flex flex-col items-center justify-between gap-3 border-t border-border px-4 py-3 sm:flex-row">
+          {!loading && <div className="flex flex-col items-center justify-between gap-3 border-t border-border px-4 py-3 sm:flex-row">
             <p className="text-sm text-muted-foreground">
               Showing{" "}
               <span className="font-medium text-foreground">
@@ -681,7 +686,7 @@ export default function LiveStatusPage() {
                 Next
               </Button>
             </div>
-          </div>
+          </div>}
         </CardContent>
       </Card>
     </div>

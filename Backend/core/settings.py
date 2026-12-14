@@ -219,8 +219,14 @@ WG_API_KEY     = config('WG_API_KEY',     default='')
 
 # Image/runtime settings. Only the production Compose service sets this flag.
 ENDPOINT_SENTINEL_PRODUCTION = config("ENDPOINT_SENTINEL_PRODUCTION", default=False, cast=bool)
-B2_IMPORT_ENABLED = config("B2_IMPORT_ENABLED", default=False, cast=bool)
-B2_IMPORT_INTERVAL_SECONDS = config("B2_IMPORT_INTERVAL_SECONDS", default=60, cast=int)
+B2_IMPORT_ENABLED = config(
+    "B2_IMPORT_ENABLED",
+    default=ENDPOINT_SENTINEL_PRODUCTION and all(
+        (B2_APPLICATION_KEY_ID, B2_APPLICATION_KEY, B2_BUCKET, B2_REGION)
+    ) and urlsplit(B2_ENDPOINT).scheme == "https",
+    cast=bool,
+)
+B2_IMPORT_INTERVAL_SECONDS = config("B2_IMPORT_INTERVAL_SECONDS", default=1800, cast=int)
 METRICS_RETENTION_DAYS = config("METRICS_RETENTION_DAYS", default=0, cast=int)
 METRICS_CLEANUP_BATCH_SIZE = config("METRICS_CLEANUP_BATCH_SIZE", default=1000, cast=int)
 WINDOWS_PACKAGE_SIGNER_THUMBPRINT = config("WINDOWS_PACKAGE_SIGNER_THUMBPRINT", default="").upper()

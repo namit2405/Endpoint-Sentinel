@@ -6,7 +6,6 @@ import {
 } from "@/components/ui/sidebar";
 import { apiClient } from "@/lib/api-client";
 import { Outlet } from "@tanstack/react-router";
-import { Loader2 } from "lucide-react";
 import { useSyncExternalStore } from "react";
 import { Sidebar as NavSidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
@@ -25,17 +24,20 @@ function DataCollectionStatus() {
   );
 
   return (
-    <div
-      role="status"
-      className="pointer-events-none fixed bottom-4 right-4 z-20 md:bottom-6 md:right-6"
-    >
+    <div role="status">
       {isCollecting && (
-        <div className="flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-sm font-medium text-card-foreground shadow-md">
-          <Loader2
-            className="size-4 text-primary motion-safe:animate-spin"
-            aria-hidden="true"
-          />
-          Collecting data…
+        <div
+          data-ocid="dashboard.loading_overlay"
+          className="pointer-events-none fixed inset-0 z-40 grid place-items-center bg-background/75 p-4 backdrop-blur-[2px]"
+        >
+          <div className="grid min-w-56 justify-items-center gap-4 rounded-2xl border border-border bg-card px-8 py-7 text-card-foreground shadow-lg">
+            <div className="flex items-center gap-2 text-primary" aria-hidden="true">
+              <span className="size-2.5 rounded-full bg-current motion-safe:animate-bounce" />
+              <span className="size-2.5 rounded-full bg-current motion-safe:animate-bounce motion-safe:[animation-delay:120ms]" />
+              <span className="size-2.5 rounded-full bg-current motion-safe:animate-bounce motion-safe:[animation-delay:240ms]" />
+            </div>
+            <span className="text-sm font-semibold">Collecting data…</span>
+          </div>
         </div>
       )}
     </div>

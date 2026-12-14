@@ -13,6 +13,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
+import { EndpointLoadError } from "@/components/EndpointLoadError";
 import { healthStatusBg, timeAgo } from "@/lib/format";
 import type { EndpointStatus, OS } from "@/lib/types";
 import { useEndpoints } from "@/lib/useEndpoints";
@@ -168,7 +169,7 @@ function matchesLastSeen(
 }
 
 export default function SearchPage() {
-  const { endpoints } = useEndpoints();
+  const { endpoints, hasLoaded, isRefreshing, error, retry } = useEndpoints();
   const [query, setQuery] = useState("");
   const [activeQuery, setActiveQuery] = useState("");
   const [osFilter, setOsFilter] = useState<OS | "all">("all");
@@ -212,6 +213,11 @@ export default function SearchPage() {
   const hasActiveSearch = activeQuery.trim().length > 0;
   const hasFilters =
     osFilter !== "all" || riskFilter !== "all" || lastSeenFilter !== "all";
+
+  if (!hasLoaded && error && !isRefreshing) {
+    return <EndpointLoadError hasLoaded={false} retry={retry} />;
+  }
+  const loadingResults = !hasLoaded || (isRefreshing && results.length === 0);
 
   return (
     <div className="space-y-6">
@@ -385,7 +391,9 @@ export default function SearchPage() {
           </div>
 
           {/* Results list */}
-          {results.length === 0 ? (
+          {loadingResults ? (
+            <Skeleton className="h-40 w-full" />
+          ) : results.length === 0 ? (
             <div
               data-ocid="search.empty_state"
               className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border bg-card px-6 py-16 text-center shadow-subtle"

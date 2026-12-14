@@ -29,6 +29,29 @@ describe("Dashboard shell chrome", () => {
     },
   );
 
+  it.each([
+    ["Current Status", "No endpoints match your filters"],
+    ["Inventory", "No endpoints match"],
+  ])("shows the overlay instead of a false empty state on %s", async (page, emptyMessage) => {
+    const { navigateTo } = renderApp();
+    await screen.findByRole("link", { name: /Total Endpoints/ });
+    let finishRequest: (response: Response) => void = () => {};
+    labFetch.mockImplementationOnce(
+      () => new Promise<Response>((resolve) => {
+        finishRequest = resolve;
+      }),
+    );
+
+    await navigateTo(page);
+    const message = await screen.findByText("Collecting data…");
+    expect(message.closest("[data-ocid='dashboard.loading_overlay']")).toBeInTheDocument();
+    expect(screen.queryByText(emptyMessage, { exact: true })).not.toBeInTheDocument();
+
+    finishRequest(new Response(JSON.stringify({ endpoints: [] })));
+    expect(await screen.findByText(emptyMessage, { exact: true })).toBeInTheDocument();
+    expect(screen.queryByText("Collecting data…")).not.toBeInTheDocument();
+  });
+
   it("renders the correct top bar title and subtitle for each dashboard route", async () => {
     const { navigateTo } = renderApp();
 
