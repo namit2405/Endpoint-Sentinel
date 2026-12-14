@@ -24,7 +24,27 @@ interface ApiResponse<T> {
 }
 
 class APIClient {
+  private activeDataRequests = 0;
+  private dataActivityListeners = new Set<() => void>();
+
   constructor(private baseUrl: string) {}
+
+  isCollectingData = () => this.activeDataRequests > 0;
+
+  subscribeToDataActivity = (listener: () => void) => {
+    this.dataActivityListeners.add(listener);
+    return () => {
+      this.dataActivityListeners.delete(listener);
+    };
+  };
+
+  private updateDataActivity(change: number) {
+    const wasCollecting = this.isCollectingData();
+    this.activeDataRequests += change;
+    if (wasCollecting !== this.isCollectingData()) {
+      for (const listener of this.dataActivityListeners) listener();
+    }
+  }
 
   private async authenticatedFetch(endpoint: string, options: RequestInit = {}): Promise<Response> {
     const token = getStoredToken();
@@ -55,9 +75,18 @@ class APIClient {
     return response;
   }
 
-  private async request<T>(endpoint: string, options?: RequestInit): Promise<T> {
-    const response = await this.authenticatedFetch(endpoint, options);
-    return response.json();
+  private async request<T>(
+    endpoint: string,
+    options?: RequestInit,
+    collectsData = !options?.method || options.method === "GET",
+  ): Promise<T> {
+    if (collectsData) this.updateDataActivity(1);
+    try {
+      const response = await this.authenticatedFetch(endpoint, options);
+      return await response.json();
+    } finally {
+      if (collectsData) this.updateDataActivity(-1);
+    }
   }
 
   async downloadAuditReport(reportId: number): Promise<Blob> {
@@ -310,7 +339,7 @@ class APIClient {
   }
 
   async fetchLatestReports(): Promise<{ status: "ok" | "skipped"; message: string }> {
-    return this.request("/api/dashboard/fetch-latest/", { method: "POST" });
+    return this.request("/api/dashboard/fetch-latest/", { method: "POST" }, true);
   }
 
   async powerAction(

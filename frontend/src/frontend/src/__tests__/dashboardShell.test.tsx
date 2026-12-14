@@ -1,5 +1,6 @@
+import { labFetch } from "@/test/authMock";
 import { renderApp } from "@/test/renderApp";
-import { screen } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 /**
@@ -8,6 +9,26 @@ import { describe, expect, it } from "vitest";
  * change must preserve this navigation hierarchy and per-route chrome.
  */
 describe("Dashboard shell chrome", () => {
+  it.each([200, 503])(
+    "shows the data collection indicator until the endpoint request returns %i",
+    async (status) => {
+      let finishRequest: (response: Response) => void = () => {};
+      labFetch.mockImplementationOnce(
+        () => new Promise<Response>((resolve) => {
+          finishRequest = resolve;
+        }),
+      );
+
+      renderApp();
+      expect(await screen.findByText("Collecting data…")).toBeInTheDocument();
+
+      finishRequest(new Response(JSON.stringify({ endpoints: [] }), { status }));
+      await waitFor(() => {
+        expect(screen.queryByText("Collecting data…")).not.toBeInTheDocument();
+      });
+    },
+  );
+
   it("renders the correct top bar title and subtitle for each dashboard route", async () => {
     const { navigateTo } = renderApp();
 
