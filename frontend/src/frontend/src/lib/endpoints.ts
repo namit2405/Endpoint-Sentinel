@@ -27,8 +27,11 @@ export function normalizeOS(value: unknown): OS {
  * Fetch all endpoints from the backend.
  * Request errors are handled by the endpoint polling hook.
  */
-export async function fetchEndpoints(signal?: AbortSignal): Promise<EndpointStatus[]> {
-  const response = await apiClient.getEndpointStatus(signal);
+export async function fetchEndpoints(
+  signal?: AbortSignal,
+  showPageLoader = false,
+): Promise<EndpointStatus[]> {
+  const response = await apiClient.getEndpointStatus(signal, showPageLoader);
   return response.endpoints.map((ep: any) => {
     const observedAt = ep.health_sample_at ?? ep.last_health_check;
     const lastHealth = observedAt ? Date.parse(observedAt) : null;

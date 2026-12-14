@@ -35,19 +35,19 @@ export function useEndpoints(
   const inFlight = useRef<AbortController | null>(null);
 
   // Fetch endpoints from backend
-  const loadEndpoints = useCallback(async () => {
+  const loadEndpoints = useCallback(async (source: "page" | "manual" | "poll") => {
     if (simulateFailure) {
       setError("Unable to reach the monitoring service.");
       setIsRefreshing(false);
       return;
     }
 
+    if (source !== "poll") setIsRefreshing(true);
     if (inFlight.current) return;
     const controller = new AbortController();
     inFlight.current = controller;
-    setIsRefreshing(true);
     try {
-      const data = await fetchEndpoints(controller.signal);
+      const data = await fetchEndpoints(controller.signal, source === "page");
       if (controller.signal.aborted) return;
       setError(null);
       setEndpoints(data);
@@ -68,10 +68,12 @@ export function useEndpoints(
     }
   }, [simulateFailure]);
 
+  const refresh = useCallback(() => loadEndpoints("manual"), [loadEndpoints]);
+
   // Initial load and auto-refresh
   useEffect(() => {
-    loadEndpoints();
-    const id = window.setInterval(loadEndpoints, refreshIntervalMs);
+    void loadEndpoints("page");
+    const id = window.setInterval(() => void loadEndpoints("poll"), refreshIntervalMs);
     return () => {
       window.clearInterval(id);
       inFlight.current?.abort();
@@ -90,8 +92,8 @@ export function useEndpoints(
     lastRefreshed,
     isRefreshing,
     hasLoaded,
-    refresh: loadEndpoints,
+    refresh,
     error,
-    retry: loadEndpoints,
+    retry: refresh,
   };
 }

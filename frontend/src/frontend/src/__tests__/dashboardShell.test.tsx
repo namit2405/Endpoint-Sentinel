@@ -1,7 +1,8 @@
+import { apiClient } from "@/lib/api-client";
 import { labFetch } from "@/test/authMock";
 import { renderApp } from "@/test/renderApp";
-import { screen, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 
 /**
  * Characterizes the dashboard shell (top bar title/subtitle per route and the
@@ -50,6 +51,40 @@ describe("Dashboard shell chrome", () => {
     finishRequest(new Response(JSON.stringify({ endpoints: [] })));
     expect(await screen.findByText(emptyMessage, { exact: true })).toBeInTheDocument();
     expect(screen.queryByText("Collecting data…")).not.toBeInTheDocument();
+  });
+
+  it("keeps background endpoint and health requests silent after the page loads", async () => {
+    const { navigateTo } = renderApp();
+    await screen.findByRole("link", { name: /Total Endpoints/ });
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      await navigateTo("Current Status");
+      await screen.findByText("20 of 20 endpoints");
+      let finishPoll: (response: Response) => void = () => {};
+      let finishHistory: (response: Response) => void = () => {};
+      labFetch.mockImplementationOnce(
+        () => new Promise<Response>((resolve) => { finishPoll = resolve; }),
+      ).mockImplementationOnce(
+        () => new Promise<Response>((resolve) => { finishHistory = resolve; }),
+      );
+
+      const callsBeforePoll = labFetch.mock.calls.length;
+      await act(async () => vi.advanceTimersByTimeAsync(10_000));
+      expect(labFetch.mock.calls.length).toBe(callsBeforePoll + 1);
+      const history = apiClient.getHealthHistory({ hours: 1 });
+      expect(screen.getByText("20 of 20 endpoints")).toBeInTheDocument();
+      expect(screen.queryByText("Refreshing…")).not.toBeInTheDocument();
+      expect(screen.queryByText("Collecting data…")).not.toBeInTheDocument();
+
+      await act(async () => {
+        finishPoll(new Response(JSON.stringify({ endpoints: [] })));
+        finishHistory(new Response(JSON.stringify({ endpoints: [] })));
+        await history;
+      });
+      expect(screen.getByText("0 of 0 endpoints")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("renders the correct top bar title and subtitle for each dashboard route", async () => {

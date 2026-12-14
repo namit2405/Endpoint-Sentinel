@@ -19,8 +19,8 @@ interface LayoutProps {
 
 function DataCollectionStatus() {
   const isCollecting = useSyncExternalStore(
-    apiClient.subscribeToDataActivity,
-    apiClient.isCollectingData,
+    apiClient.subscribeToPageLoad,
+    apiClient.isLoadingPage,
   );
 
   return (

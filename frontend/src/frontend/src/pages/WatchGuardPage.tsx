@@ -229,29 +229,34 @@ export default function WatchGuardPage() {
   const [selectedDevice, setSelectedDevice] = useState<WatchGuardDevice | null>(null);
   const [panelOpen, setPanelOpen] = useState(false);
 
-  async function fetchDevices() {
-    setLoading(true);
-    setError(null);
+  async function fetchDevices(source: "page" | "manual" | "poll", signal?: AbortSignal) {
+    if (source !== "poll") setLoading(true);
     try {
-      const result = await apiClient.getWatchGuardDevices();
+      const result = await apiClient.getWatchGuardDevices(source === "page", signal);
+      if (signal?.aborted) return;
       if (result.error) {
         setError(result.error);
       } else {
         setData(result);
+        setError(null);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load WatchGuard devices");
+      if (!signal?.aborted) {
+        setError(err instanceof Error ? err.message : "Failed to load WatchGuard devices");
+      }
     } finally {
-      setLoading(false);
+      if (source !== "poll" && !signal?.aborted) setLoading(false);
     }
   }
 
   useEffect(() => {
-    void fetchDevices();
-    const interval = window.setInterval(() => {
-      void fetchDevices();
-    }, 60_000);
-    return () => window.clearInterval(interval);
+    const controller = new AbortController();
+    void fetchDevices("page", controller.signal);
+    const interval = window.setInterval(() => void fetchDevices("poll", controller.signal), 60_000);
+    return () => {
+      window.clearInterval(interval);
+      controller.abort();
+    };
   }, []);
 
   const devices = data?.devices ?? [];
@@ -460,7 +465,7 @@ export default function WatchGuardPage() {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => void fetchDevices()}
+              onClick={() => void fetchDevices("manual")}
               disabled={loading}
               className="ml-auto"
             >

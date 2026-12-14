@@ -88,18 +88,27 @@ export default function AgentUpdatesPage() {
   const [selected, setSelected] = useState<string[]>([]);
   const [channel, setChannel] = useState<Channel>("stable");
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (showPageLoader = false, signal?: AbortSignal) => {
     try {
-      setState(await apiClient.getAgentUpdates());
+      const nextState = await apiClient.getAgentUpdates(showPageLoader, signal);
+      if (signal?.aborted) return;
+      setState(nextState);
       setError("");
+    } catch (error) {
+      if (!signal?.aborted) {
+        setError(error instanceof Error ? error.message : "Agent updates unavailable");
+      }
     }
-    catch (error) { setError(error instanceof Error ? error.message : "Agent updates unavailable"); }
   }, []);
 
   useEffect(() => {
-    void refresh();
-    const timer = window.setInterval(() => { void refresh(); }, 15_000);
-    return () => window.clearInterval(timer);
+    const controller = new AbortController();
+    void refresh(true, controller.signal);
+    const timer = window.setInterval(() => void refresh(false, controller.signal), 15_000);
+    return () => {
+      window.clearInterval(timer);
+      controller.abort();
+    };
   }, [refresh]);
 
   async function submit(values: Record<string, unknown>) {

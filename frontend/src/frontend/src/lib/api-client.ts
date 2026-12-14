@@ -24,25 +24,25 @@ interface ApiResponse<T> {
 }
 
 class APIClient {
-  private activeDataRequests = 0;
-  private dataActivityListeners = new Set<() => void>();
+  private activePageRequests = 0;
+  private pageLoadListeners = new Set<() => void>();
 
   constructor(private baseUrl: string) {}
 
-  isCollectingData = () => this.activeDataRequests > 0;
+  isLoadingPage = () => this.activePageRequests > 0;
 
-  subscribeToDataActivity = (listener: () => void) => {
-    this.dataActivityListeners.add(listener);
+  subscribeToPageLoad = (listener: () => void) => {
+    this.pageLoadListeners.add(listener);
     return () => {
-      this.dataActivityListeners.delete(listener);
+      this.pageLoadListeners.delete(listener);
     };
   };
 
-  private updateDataActivity(change: number) {
-    const wasCollecting = this.isCollectingData();
-    this.activeDataRequests += change;
-    if (wasCollecting !== this.isCollectingData()) {
-      for (const listener of this.dataActivityListeners) listener();
+  private updatePageLoad(change: number) {
+    const wasLoadingPage = this.isLoadingPage();
+    this.activePageRequests += change;
+    if (wasLoadingPage !== this.isLoadingPage()) {
+      for (const listener of this.pageLoadListeners) listener();
     }
   }
 
@@ -78,14 +78,14 @@ class APIClient {
   private async request<T>(
     endpoint: string,
     options?: RequestInit,
-    collectsData = !options?.method || options.method === "GET",
+    showPageLoader = false,
   ): Promise<T> {
-    if (collectsData) this.updateDataActivity(1);
+    if (showPageLoader) this.updatePageLoad(1);
     try {
       const response = await this.authenticatedFetch(endpoint, options);
       return await response.json();
     } finally {
-      if (collectsData) this.updateDataActivity(-1);
+      if (showPageLoader) this.updatePageLoad(-1);
     }
   }
 
@@ -316,7 +316,7 @@ class APIClient {
   }
 
   // ── Endpoint Status (Live) ──────────────────────────────────────────
-  async getEndpointStatus(signal?: AbortSignal): Promise<{
+  async getEndpointStatus(signal?: AbortSignal, showPageLoader = false): Promise<{
     endpoints: Array<{
       id: number;
       hostname: string;
@@ -335,11 +335,11 @@ class APIClient {
     timestamp: string;
     count: number;
   }> {
-    return this.request("/api/endpoints/status/", { signal });
+    return this.request("/api/endpoints/status/", { signal }, showPageLoader);
   }
 
   async fetchLatestReports(): Promise<{ status: "ok" | "skipped"; message: string }> {
-    return this.request("/api/dashboard/fetch-latest/", { method: "POST" }, true);
+    return this.request("/api/dashboard/fetch-latest/", { method: "POST" });
   }
 
   async powerAction(
@@ -370,8 +370,8 @@ class APIClient {
     return this.request("/api/endpoints/update-scripts/all/", { method: "POST" });
   }
 
-  getAgentUpdates(): Promise<AgentUpdatesState> {
-    return this.request("/api/dashboard/agent-updates/");
+  getAgentUpdates(showPageLoader = false, signal?: AbortSignal): Promise<AgentUpdatesState> {
+    return this.request("/api/dashboard/agent-updates/", { signal }, showPageLoader);
   }
 
   changeAgentUpdates(data: Record<string, unknown>): Promise<{ status: string }> {
@@ -381,8 +381,8 @@ class APIClient {
   }
 
   // ── WatchGuard Cloud ────────────────────────────────────────────────
-  getWatchGuardDevices(): Promise<WatchGuardDevicesResponse> {
-    return this.request("/api/watchguard/devices/");
+  getWatchGuardDevices(showPageLoader = false, signal?: AbortSignal): Promise<WatchGuardDevicesResponse> {
+    return this.request("/api/watchguard/devices/", { signal }, showPageLoader);
   }
 }
 
