@@ -118,7 +118,7 @@ jobs:
 
   deploy:
     needs: publish
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && !contains(github.event.head_commit.message, '[manual migration 0029]')
     uses: ./.github/workflows/deploy-production.yml
     with:
       image: ${{ needs.publish.outputs.image }}

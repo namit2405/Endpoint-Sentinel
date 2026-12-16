@@ -234,6 +234,13 @@ WINDOWS_PILOT_DEVICE_ID = config("WINDOWS_PILOT_DEVICE_ID", default="")
 WINDOWS_PILOT_ACTIVATION_ID = config("WINDOWS_PILOT_ACTIVATION_ID", default=0, cast=int)
 WINDOWS_PILOT_CATALOG_SHA256 = config("WINDOWS_PILOT_CATALOG_SHA256", default="").lower()
 WINDOWS_ROLLOUT_COMPANY_ID = config("WINDOWS_ROLLOUT_COMPANY_ID", default=0, cast=int)
+# The authorized Sound Around host shares the existing company restriction.
+WINDOWS_STANDALONE_COMPANY_ID = config(
+    "WINDOWS_STANDALONE_COMPANY_ID", cast=int,
+    default=WINDOWS_ROLLOUT_COMPANY_ID if (
+        ENDPOINT_SENTINEL_PRODUCTION and AGENT_PUBLIC_ORIGIN.rstrip("/") == "https://47.21.197.149"
+    ) else 0,
+)
 WINDOWS_ROLLOUT_ACTIVATIONS = config("WINDOWS_ROLLOUT_ACTIVATIONS", default="{}", cast=json.loads)
 WINDOWS_AGENT_UPDATES_ENABLED = config("WINDOWS_AGENT_UPDATES_ENABLED", default=False, cast=bool)
 WINDOWS_SECURITY_PATCH_GRACE_DAYS = config("WINDOWS_SECURITY_PATCH_GRACE_DAYS", default=14, cast=int)

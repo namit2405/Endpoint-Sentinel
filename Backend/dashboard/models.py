@@ -880,3 +880,13 @@ class WindowsUpdateStatus(models.Model):
     installed_version = models.CharField(max_length=20, blank=True)
     verified_version = models.CharField(max_length=20, blank=True)
     verified_at = models.DateTimeField(null=True)
+
+
+class WindowsDeploymentGrant(models.Model):
+    token_digest = models.CharField(max_length=64, unique=True)
+    license = models.ForeignKey(License, on_delete=models.PROTECT)
+    mac_address = models.CharField(max_length=17)
+    activation = models.ForeignKey(LicenseDeviceRecord, null=True, on_delete=models.PROTECT)
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    revoked_at = models.DateTimeField(null=True)

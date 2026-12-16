@@ -34,7 +34,7 @@ from .api_views import _scope_reports, _scope_statuses
 from .agent_telemetry import PRESENCE_EPOCH, device_authorized, ingest, legacy_authorized, object_body, resolve_device
 from .health import DASHBOARD_FIELDS, LAST_COMPLETE_HEALTH, assess_health, fresh_value, observed_at, utilization_averages
 from .presence import presence_at
-from .windows_package import request_device, windows_package_enabled, windows_package_manifest
+from .windows_package import request_device, windows_bootstrap_enabled, windows_package_enabled, windows_package_manifest
 from .package_catalog import PackageIntegrityError
 from .risk import calculate, DEDUCTIONS
 from .services.power import normalize_mac, send_wol
@@ -533,7 +533,7 @@ def agent_manifest(request):
         return JsonResponse({"error": "Unauthorized"}, status=401)
 
     package = None
-    if device is not None and request.headers.get("X-Agent-Version") and windows_package_enabled(device):
+    if device is not None and request.headers.get("X-Agent-Version") and windows_bootstrap_enabled(device):
         try:
             bridge = (windows_updates.bridge_for_device(device)
                       if request.headers["X-Agent-Version"] == windows_updates.LEGACY else None)

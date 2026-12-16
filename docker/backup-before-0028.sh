@@ -24,7 +24,13 @@ fi
 
 psql_source=(docker exec "$db" psql -X -qAt -w -v ON_ERROR_STOP=1 -U endpoint_admin -d endpoint_sentinel)
 baseline=$("${psql_source[@]}" -c "SELECT name FROM django_migrations WHERE app='dashboard' ORDER BY id DESC LIMIT 1")
-[[ "$baseline" == 0027_endpoint_measurement_freshness ]] || { echo 'Expected dashboard migration 0027.' >&2; exit 2; }
+release=${BACKUP_RELEASE:-0028}
+case "$release" in
+    0028) expected_baseline=0027_endpoint_measurement_freshness ;;
+    0029) expected_baseline=0028_windows_agent_updates ;;
+    *) echo 'Invalid approved backup target.' >&2; exit 2 ;;
+esac
+[[ "$baseline" == "$expected_baseline" ]] || { echo "Expected dashboard migration $expected_baseline." >&2; exit 2; }
 db_bytes=$("${psql_source[@]}" -c 'SELECT pg_database_size(current_database())')
 [[ "$db_bytes" =~ ^[0-9]+$ ]] || exit 2
 
@@ -38,14 +44,15 @@ awk -v bytes="$db_bytes" -v disk="$free_disk" -v mem="$free_mem" \
     'BEGIN {exit !(disk > bytes * 2 && mem > (bytes * 3 + 268435456))}' ||
     { echo 'Insufficient disk or memory for a dump and isolated tmpfs restore.' >&2; exit 2; }
 
-archive=$(mktemp "$dir/endpoint_sentinel-pre-0028.XXXXXXXX.dump")
+archive=$(mktemp "$dir/endpoint_sentinel-pre-${release}.XXXXXXXX.dump")
 filename=${archive##*/}
-restore="endpoint-pre0028-restore-${filename%.dump}"
-owner_label=com.endpoint-sentinel.purpose=pre0028-backup-verify
+restore="endpoint-pre${release}-restore-${filename%.dump}"
+owner_purpose="pre${release}-backup-verify"
+owner_label="com.endpoint-sentinel.purpose=$owner_purpose"
 restore_created=false
 cleanup() {
     if [[ "$restore_created" == true ]] &&
-        [[ "$(docker inspect --format '{{index .Config.Labels "com.endpoint-sentinel.purpose"}}' "$restore")" == pre0028-backup-verify ]]; then
+        [[ "$(docker inspect --format '{{index .Config.Labels "com.endpoint-sentinel.purpose"}}' "$restore")" == "$owner_purpose" ]]; then
         docker rm -f "$restore" >/dev/null
     fi
 }

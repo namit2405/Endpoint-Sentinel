@@ -1,0 +1,44 @@
+name: Issue SA-4NEW production enrollment grant
+on:
+  workflow_dispatch:
+    inputs:
+      authorization:
+        description: Enter APPROVE SA-4NEW ENROLLMENT ONLY
+        required: true
+        type: string
+      recipient_public_key:
+        description: Base64-encoded ephemeral RSA public PEM from the approved signing workstation
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: endpoint-sentinel-production
+  cancel-in-progress: false
+
+jobs:
+  issue:
+    if: >-
+      github.repository == 'namit2405/Endpoint-Sentinel' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && inputs.authorization == 'APPROVE SA-4NEW ENROLLMENT ONLY'
+    environment: production
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Issue one scoped grant and seal it to the workstation
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          GRANT_RECIPIENT: ${{ inputs.recipient_public_key }}
+          RELEASE_COMMIT: ${{ github.sha }}
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          fingerprint: ${{ secrets.DEPLOY_HOST_FINGERPRINT || vars.DEPLOY_HOST_FINGERPRINT }}
+          envs: GRANT_RECIPIENT,RELEASE_COMMIT
+          command_timeout: 4m
+          script_path: docker/issue-sa4new-grant.sh

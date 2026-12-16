@@ -9,7 +9,7 @@ from django.utils.timezone import now
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
-from .agent_telemetry import device_authorized, object_body, resolve_device
+from .agent_telemetry import device_authorized, matching_mac, object_body, resolve_device
 from .models import LicenseDeviceRecord
 from .package_catalog import PackageIntegrityError, WINDOWS_FILES, verified_catalog
 from .services.power import normalize_mac
@@ -68,6 +68,24 @@ def windows_release_catalog():
     return release
 
 
+def windows_bootstrap_enabled(device):
+    if windows_package_enabled(device):
+        return True
+    if (not device or not device.is_active or not settings.WINDOWS_STANDALONE_COMPANY_ID
+            or device.company_id != settings.WINDOWS_STANDALONE_COMPANY_ID
+            or not settings.WINDOWS_PACKAGE_SIGNER_THUMBPRINT
+            or not settings.WINDOWS_PILOT_CATALOG_SHA256):
+        return False
+    return any(
+        record.license.is_valid()
+        for record in LicenseDeviceRecord.objects.filter(
+            matching_mac(device.mac_address), endpoint_device=device, deactivated_at__isnull=True,
+            license__company_id=device.company_id, license__company__status="active",
+            windowsdeploymentgrant__isnull=False,
+        ).select_related("license").distinct()
+    )
+
+
 def windows_package_manifest():
     release = windows_release_catalog()
     return {
@@ -86,7 +104,7 @@ def windows_package_file(request, name):
     device = request_device(request)
     if device is None:
         return JsonResponse({"error": "Unauthorized"}, status=401)
-    if not windows_package_enabled(device):
+    if not windows_bootstrap_enabled(device):
         return JsonResponse({"error": "Windows package publication is paused for this production release"}, status=503)
     if request.headers.get("X-Agent-Version", LEGACY) == LEGACY:
         bridge = bridge_for_device(device)

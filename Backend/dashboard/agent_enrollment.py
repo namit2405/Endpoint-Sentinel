@@ -17,12 +17,12 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
 from .agent_telemetry import bearer_token, device_authorized, matching_mac, object_body, read_text, resolve_device, token_digest
-from .models import EndpointDevice, EndpointStatus, License, LicenseDeviceRecord, LicenseUsageLog
+from .models import EndpointDevice, EndpointStatus, License, LicenseDeviceRecord, LicenseUsageLog, WindowsDeploymentGrant
 from .services.power import normalize_mac
 from .health import TELEMETRY_MAX_AGE
 from .api_views import _account_type
 from .package_catalog import PackageIntegrityError
-from .windows_package import WINDOWS_PILOT_VERSION, windows_package_enabled, windows_release_catalog
+from .windows_package import WINDOWS_PILOT_VERSION, windows_bootstrap_enabled, windows_package_enabled, windows_release_catalog
 
 
 @csrf_exempt
@@ -31,15 +31,18 @@ def enroll_windows(request):
     """Enroll an authorized Windows device without exposing a database account."""
     key = settings.WINDOWS_ENROLLMENT_KEY
     supplied = bearer_token(request)
-    if not supplied or not key or not compare_digest(token_digest(supplied), token_digest(key)):
+    scoped = bool(supplied and re.fullmatch(r"esw_[A-Za-z0-9_-]{43}", supplied))
+    if not scoped and (not supplied or not key or not compare_digest(token_digest(supplied), token_digest(key))):
         return JsonResponse({"error": "Unauthorized"}, status=401)
     production = settings.ENDPOINT_SENTINEL_PRODUCTION
-    if production and not settings.WINDOWS_PILOT_DEVICE_ID:
+    if scoped and not settings.WINDOWS_STANDALONE_COMPANY_ID:
+        return JsonResponse({"error": "Standalone enrollment is disabled"}, status=503)
+    if not scoped and production and not settings.WINDOWS_PILOT_DEVICE_ID:
         return JsonResponse({"error": "Windows enrollment is paused for this production release"}, status=503)
     try:
         data = object_body(request)
         hostname = read_text(data, "hostname", 100, required=True)
-        key = read_text(data, "license_key", 50, required=True)
+        key = None if scoped else read_text(data, "license_key", 50, required=True)
         token = read_text(data, "device_token", 64, required=True)
         if not re.fullmatch(r"[A-Za-z0-9_-]{43,64}", token):
             raise ValueError("Invalid device token")
@@ -49,12 +52,31 @@ def enroll_windows(request):
         recover = data.get("existing_install") is True
     except (ValueError, UnicodeError) as exc:
         return JsonResponse({"error": str(exc)}, status=400)
-    if production and not (recover and proposed_mac):
+    if scoped and (recover or not proposed_mac):
+        return JsonResponse({"error": "Standalone enrollment requires the authorized device MAC"}, status=403)
+    if not scoped and production and not (recover and proposed_mac):
         return JsonResponse({"error": "The Windows pilot requires an existing device and its registered MAC"}, status=403)
 
     try:
         with transaction.atomic():
-            license_obj = License.objects.select_for_update().filter(license_key=key).first()
+            grant = None
+            licenses = License.objects.select_for_update(of=("self",))
+            if scoped:
+                grant = WindowsDeploymentGrant.objects.select_for_update().filter(
+                    token_digest=token_digest(supplied),
+                ).first()
+                if (not grant or grant.revoked_at or grant.expires_at <= now()
+                        or grant.mac_address != proposed_mac):
+                    return JsonResponse({"error": "Invalid deployment authorization"}, status=401)
+                licenses = licenses.filter(pk=grant.license_id, company_id=settings.WINDOWS_STANDALONE_COMPANY_ID,
+                                           company__status="active")
+                if production:
+                    if not settings.WINDOWS_PILOT_CATALOG_SHA256 or not settings.WINDOWS_PACKAGE_SIGNER_THUMBPRINT:
+                        return JsonResponse({"error": "The approved Windows bootstrap catalog is unavailable"}, status=503)
+                    windows_release_catalog()
+            else:
+                licenses = licenses.filter(license_key=key)
+            license_obj = licenses.first()
             if not license_obj or not license_obj.is_valid():
                 return JsonResponse({"error": "Invalid license"}, status=403)
             records = LicenseDeviceRecord.objects.select_for_update(of=("self",)).filter(
@@ -77,6 +99,8 @@ def enroll_windows(request):
             if len(activations) > 1:
                 return JsonResponse({"error": "Ambiguous license activation"}, status=409)
             activation = activations[0] if activations else None
+            if grant and grant.activation_id and (not activation or activation.pk != grant.activation_id):
+                return JsonResponse({"error": "Deployment authorization was already used"}, status=409)
             if recover and not activation:
                 return JsonResponse({"error": "MAC is not registered under this license"}, status=409)
             if not activation and not license_obj.can_add_device():
@@ -92,7 +116,7 @@ def enroll_windows(request):
                 return JsonResponse({"error": "Ambiguous endpoint MAC identity"}, status=409)
             endpoint = endpoints[0] if endpoints else None
             device = resolve_device(proposed_mac, lock=True)
-            if production:
+            if production and not scoped:
                 if not activation or not windows_package_enabled(device, activation):
                     return JsonResponse({"error": "Device and activation are outside the Windows pilot"}, status=403)
                 windows_release_catalog()
@@ -108,16 +132,19 @@ def enroll_windows(request):
             foreign_owner = (
                 device.company_id is not None and device.company_id != license_obj.company_id
             ) or (activation and activation.endpoint_device_id and activation.endpoint_device_id != device.pk)
-            if not device.is_active or foreign_owner:
+            if (not device.is_active or foreign_owner
+                    or (scoped and device.company_id != license_obj.company_id)):
                 return JsonResponse({"error": "Device is registered to another account"}, status=409)
 
             digest = token_digest(token)
+            if grant and grant.activation_id and device.agent_token_digest != digest:
+                return JsonResponse({"error": "Deployment authorization was already used"}, status=409)
             if device.agent_token_digest and device.agent_token_digest != digest:
                 return JsonResponse({"error": "Device is already enrolled"}, status=409)
             device.agent_token_digest = digest
             device.save(update_fields=["agent_token_digest", "updated_at"])
             if activation is None:
-                LicenseDeviceRecord.objects.create(
+                activation = LicenseDeviceRecord.objects.create(
                     license=license_obj, mac_address=device.mac_address,
                     endpoint_device=device, endpoint=endpoint,
                 )
@@ -128,6 +155,9 @@ def enroll_windows(request):
             elif activation.endpoint_device_id is None:
                 activation.endpoint_device = device
                 activation.save(update_fields=["endpoint_device"])
+            if grant and grant.activation_id is None:
+                grant.activation = activation
+                grant.save(update_fields=["activation"])
         return JsonResponse({"status": "ok", "mac_address": device.mac_address})
     except (IntegrityError, ValueError):
         return JsonResponse({"error": "Device identity could not be enrolled"}, status=409)
@@ -151,7 +181,7 @@ def confirm_windows(request):
         if device is None or not device_authorized(request, device, device_only=True):
             return JsonResponse({"error": "Unauthorized"}, status=401)
         if device.agent_enforced_at is None:
-            if not windows_package_enabled(device):
+            if not windows_bootstrap_enabled(device):
                 return JsonResponse({"error": "Windows enrollment is paused for this production release"}, status=503)
             if settings.ENDPOINT_SENTINEL_PRODUCTION:
                 try:

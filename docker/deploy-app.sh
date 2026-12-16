@@ -10,7 +10,21 @@ operation=${1:-}
 target=${2:-}
 registry=ghcr.io/namit2405/endpoint-sentinel-production
 digest_pattern='^ghcr\.io/namit2405/endpoint-sentinel-production@sha256:[0-9a-f]{64}$'
-[[ "$operation" == deploy || "$operation" == rollback || "$operation" == migrate-0028 ]] || { echo 'Unexpected release operation.' >&2; exit 2; }
+migration_release=
+case "$operation" in
+    deploy|rollback) ;;
+    migrate-0028)
+        migration_release=0028
+        migration_from=0027_endpoint_measurement_freshness
+        migration_to=0028_windows_agent_updates
+        ;;
+    migrate-0029)
+        migration_release=0029
+        migration_from=0028_windows_agent_updates
+        migration_to=0029_windows_deployment_grants
+        ;;
+    *) echo 'Unexpected release operation.' >&2; exit 2 ;;
+esac
 [[ "$target" =~ $digest_pattern ]] ||
     { echo 'An approved application image digest is required.' >&2; exit 2; }
 
@@ -56,7 +70,7 @@ docker inspect --format '{{.State.Running}}' "$database" | grep -qx true
 docker network inspect deployment_endpoint-network >/dev/null
 
 current_id=$(docker inspect --format '{{.Image}}' "$app")
-if [[ "$operation" == migrate-0028 ]]; then
+if [[ -n "$migration_release" ]]; then
     rollback=${3:-}
     [[ "$rollback" =~ $digest_pattern ]] || { echo 'Approved rollback digest is required.' >&2; exit 2; }
     docker pull "$rollback"
@@ -190,15 +204,15 @@ if [[ "$operation" == deploy ]] || ! docker image inspect "$target" >/dev/null 2
     "${compose[@]}" pull "$app"
 fi
 release_environment probe "$expected_environment"
-if [[ "$operation" == migrate-0028 ]]; then
-    validate_backup=$(find "$dir/../backups/" -maxdepth 1 -type f -name 'endpoint_sentinel-pre-0028.*.dump.sha256' \
+if [[ -n "$migration_release" ]]; then
+    validate_backup=$(find "$dir/../backups/" -maxdepth 1 -type f -name "endpoint_sentinel-pre-${migration_release}.*.dump.sha256" \
         -mmin -240 -printf '%T@ %p\n' | sort -nr | sed -n '1s/^[^ ]* //p')
     [[ -n "$validate_backup" ]] && sha256sum --check --status -- "$validate_backup" ||
         { echo 'No validated production backup from the last four hours.' >&2; exit 1; }
     psql_source=(docker exec "$database" psql -X -qAt -w -v ON_ERROR_STOP=1 -U endpoint_admin -d endpoint_sentinel)
     migration_sql="SELECT name FROM django_migrations WHERE app='dashboard' ORDER BY id DESC LIMIT 1;"
-    [[ "$("${psql_source[@]}" -c "$migration_sql")" == 0027_endpoint_measurement_freshness ]] ||
-        { echo 'Expected live production migration 0027.' >&2; exit 1; }
+    [[ "$("${psql_source[@]}" -c "$migration_sql")" == "$migration_from" ]] ||
+        { echo "Expected live production migration $migration_from." >&2; exit 1; }
     identity_sql="SELECT 'device', id::text, lower(mac_address), coalesce(company_id::text,'') FROM dashboard_endpointdevice
 UNION ALL SELECT 'activation', id::text, lower(mac_address), license_id::text || ':' || coalesce(endpoint_device_id::text,'') || ':' || (deactivated_at IS NULL)::text FROM dashboard_licensedevicerecord
 ORDER BY 1, 2;"
@@ -206,10 +220,10 @@ ORDER BY 1, 2;"
     identities_before=$("${psql_source[@]}" -c "$identity_sql" | sha256sum)
     records_before=$("${psql_source[@]}" -c "$rows_sql")
     app_before=$(docker inspect --format '{{.Id}} {{.Image}}' "$app")
-    args=(manage.py migrate_release --expected-database endpoint_sentinel --release 0028)
+    args=(manage.py migrate_release --expected-database endpoint_sentinel --release "$migration_release")
     "${compose[@]}" run --rm -T --no-deps --pull never --entrypoint python "$app" "${args[@]}"
     "${compose[@]}" run --rm -T --no-deps --pull never --entrypoint python "$app" "${args[@]}" --apply
-    [[ "$("${psql_source[@]}" -c "$migration_sql")" == 0028_windows_agent_updates ]]
+    [[ "$("${psql_source[@]}" -c "$migration_sql")" == "$migration_to" ]]
     [[ "$("${psql_source[@]}" -c "$identity_sql" | sha256sum)" == "$identities_before" ]]
     records_after=$("${psql_source[@]}" -c "$rows_sql")
     awk -F '|' 'NR == 1 {for (i=1;i<=3;i++) prior[i]=$i} NR == 2 {for (i=1;i<=3;i++) if ($i<prior[i]) exit 1}' \
@@ -218,7 +232,7 @@ ORDER BY 1, 2;"
     "${compose[@]}" run --rm -T --no-deps --pull never --entrypoint python "$app" manage.py verify_runtime
     select_image "$previous"
     "${compose[@]}" run --rm -T --no-deps --pull never --entrypoint python "$app" manage.py verify_runtime
-    echo 'Migration 0028 applied. Verified unchanged device and license identities, retained telemetry and reports, and both images compatible.'
+    echo "Migration $migration_release applied. Verified unchanged device and license identities, retained telemetry and reports, and both images compatible."
     exit 0
 fi
 # Verify the new application can use the existing database without changing it.

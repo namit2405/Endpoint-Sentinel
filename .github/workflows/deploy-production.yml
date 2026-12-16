@@ -34,9 +34,9 @@ on:
         description: Application operation
         required: true
         type: choice
-        options: [deploy, rollback, backup-before-0028, install-reviewed-runner, migrate-0028]
+        options: [deploy, rollback, backup-before-0028, backup-before-0029, install-reviewed-runner, migrate-0028, migrate-0029]
       rollback_image:
-        description: Exact current rollback digest for migration 0028
+        description: Exact current rollback digest for the selected migration
         required: false
         type: string
       authorization:
@@ -59,6 +59,8 @@ jobs:
          (inputs.operation == 'deploy' || inputs.operation == 'rollback')) ||
         (github.event_name == 'workflow_dispatch' && github.ref_protected && inputs.operation == 'migrate-0028' &&
          inputs.authorization == 'APPROVE MIGRATION 0028 ONLY') ||
+        (github.event_name == 'workflow_dispatch' && github.ref_protected && inputs.operation == 'migrate-0029' &&
+         inputs.authorization == 'APPROVE MIGRATION 0029 ONLY') ||
         (github.event_name == 'push' && github.ref_protected && vars.AUTO_DEPLOY_PRODUCTION == 'true' &&
          inputs.operation == 'deploy' && inputs.commit == github.sha))
     # The production environment admits only main; the ruleset requires the CI checks.
@@ -80,7 +82,7 @@ jobs:
           set -euo pipefail
           digest_pattern='^ghcr\.io/namit2405/endpoint-sentinel-production@sha256:[0-9a-f]{64}$'
           [[ "$RELEASE_IMAGE" =~ $digest_pattern ]]
-          if [[ "$RELEASE_OPERATION" == migrate-0028 ]]; then
+          if [[ "$RELEASE_OPERATION" == migrate-0028 || "$RELEASE_OPERATION" == migrate-0029 ]]; then
             [[ "$RELEASE_ROLLBACK" =~ $digest_pattern ]]
           else
             [[ "$RELEASE_OPERATION" == deploy || "$RELEASE_OPERATION" == rollback ]]
@@ -126,7 +128,7 @@ jobs:
     if: >-
       github.repository == 'namit2405/Endpoint-Sentinel' && github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/main' && github.ref_protected &&
-      inputs.operation == 'backup-before-0028' && inputs.authorization == 'VERIFY BACKUP ONLY'
+      (inputs.operation == 'backup-before-0028' || inputs.operation == 'backup-before-0029') && inputs.authorization == 'VERIFY BACKUP ONLY'
     environment: production
     runs-on: ubuntu-latest
     steps:
@@ -146,12 +148,13 @@ jobs:
         uses: appleboy/ssh-action@v1.2.0
         env:
           BACKUP_PUBLIC_LOG: 'true'
+          BACKUP_RELEASE: ${{ inputs.operation == 'backup-before-0029' && '0029' || '0028' }}
         with:
           host: ${{ secrets.DEPLOY_HOST }}
           username: ${{ secrets.DEPLOY_USER }}
           key: ${{ secrets.DEPLOY_SSH_KEY }}
           fingerprint: ${{ secrets.DEPLOY_HOST_FINGERPRINT || vars.DEPLOY_HOST_FINGERPRINT }}
-          envs: BACKUP_PUBLIC_LOG
+          envs: BACKUP_PUBLIC_LOG,BACKUP_RELEASE
           command_timeout: 15m
           script_path: docker/backup-before-0028.sh
 
@@ -201,7 +204,7 @@ jobs:
               installed=$(sha256sum deploy-app.sh | cut -d ' ' -f1)
               if test "$installed" != "$RUNNER_HASH"; then
                 case "$installed" in
-                  155f7b2cf6e9d84701e537d812e29cfcda2b7b21b66d35456a5b864e04714bb1|90e2d29903ec66641cff53ea9f3dfd9695cb04842a416ca9237ac0902f40585d|b088d5bf0b56404615749c26649ad48576d0fe2af69b1bfffdd99b7313cb1e36) ;;
+                  155f7b2cf6e9d84701e537d812e29cfcda2b7b21b66d35456a5b864e04714bb1|90e2d29903ec66641cff53ea9f3dfd9695cb04842a416ca9237ac0902f40585d|b088d5bf0b56404615749c26649ad48576d0fe2af69b1bfffdd99b7313cb1e36|19f24e27a3e9432ced5c9a53d36708b63b23521343d8c79b68d194ed4c7fd501) ;;
                   *) exit 1 ;;
                 esac
                 test -e "deploy-app.sh.retained-$installed" || ln deploy-app.sh "deploy-app.sh.retained-$installed"
