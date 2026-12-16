@@ -11,7 +11,7 @@ export const SECURITY_HEALTH_OPTIONS: { value: "all" | SecurityHealthBand; label
 ];
 
 export function securityHealthScore(endpoint: EndpointStatus) {
-  return endpoint.audit.reportId == null ? null : endpoint.audit.riskScore;
+  return endpoint.health_breakdown?.security_score ?? null;
 }
 
 export function securityHealthBand(score: number | null): SecurityHealthBand {

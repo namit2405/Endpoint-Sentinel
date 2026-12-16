@@ -133,7 +133,8 @@ class AgentTelemetryTests(TestCase):
         self.assertEqual(calculate_health_score(95, 0, 0, True, True), (70, "warning"))
         self.assertEqual(calculate_health_score(0, 95, 0, True, True), (70, "warning"))
         self.assertEqual(calculate_health_score(0, 0, 95, True, True), (75, "healthy"))
-        self.assertEqual(calculate_health_score(0, 0, 0, False, True), (74, "warning"))
+        self.assertEqual(calculate_health_score(0, 0, 0, False, True), (50, "warning"))
+        self.assertEqual(calculate_health_score(0, 0, 0, False, False), (0, "critical"))
         self.assertEqual(calculate_health_score(95, 95, 95, True, True), (15, "critical"))
         self.assertEqual(calculate_health_score(95, 95, None, True, True), (None, "incomplete"))
 
@@ -198,8 +199,6 @@ class WindowsEnrollmentTests(TestCase):
     def test_offline_last_reported_health_is_separate_from_current_health(self):
         token = Token.objects.create(user=self.license.company.admin_user)
         stamp = now() - timedelta(minutes=5)
-        EndpointReport.objects.create(endpoint_device=self.device, hostname=self.device.hostname, mac_address=MAC,
-                                      os_type="windows", report_date=stamp - timedelta(hours=1), risk_score=100)
         metrics = {"cpu_percent": 0, "memory_percent": 40, "disk_percent": 50, "uptime_seconds": 120,
                    "firewall_active": True, "antivirus_active": True}
         EndpointStatus.objects.filter(pk=self.endpoint.pk).update(
@@ -236,37 +235,115 @@ class WindowsEnrollmentTests(TestCase):
         EndpointStatus.objects.filter(pk=self.endpoint.pk).update(last_seen=now())
         self.assertIsNone(status()["last_reported_health"])
 
-    def test_dashboard_health_breakdown_caps_and_reconnect(self):
+    def test_dashboard_health_breakdown_uses_live_security_and_resources(self):
         stamp = now()
         telemetry = {"cpu_percent": 97, "memory_percent": 50, "disk_percent": 80,
                      "firewall_active": True, "antivirus_active": True}
         for field, value in telemetry.items():
             setattr(self.endpoint, field, value)
         self.endpoint.telemetry_observed_at = {name: stamp.isoformat() for name in telemetry}
-        audit = EndpointReport(report_date=stamp - timedelta(hours=1), risk_score=75)
-        result = assess_health(self.endpoint, stamp, audit, {"cpu": 67, "ram": 50})
-        self.assertEqual((result["score"], result["status"]), (75, "healthy"))
+        result = assess_health(self.endpoint, stamp, {"cpu": 67, "ram": 50})
+        self.assertEqual((result["score"], result["status"], result["security_score"]), (100, "healthy", 100))
         self.assertEqual(result["deductions"], [])
 
         self.endpoint.os = "Windows"
         self.endpoint.disk_details = [{"drive": "D:", "percent": 95}]
         self.endpoint.telemetry_observed_at["disk_details"] = stamp.isoformat()
-        audit.risk_score = 100
-        result = assess_health(self.endpoint, stamp, audit, {"cpu": 67, "ram": 50})
+        result = assess_health(self.endpoint, stamp, {"cpu": 67, "ram": 50})
         self.assertEqual((result["score"], result["disk_drive"], result["caps"]), (75, "D:", []))
         self.assertEqual(result["deductions"], [{"reason": "Disk usage", "points": 25}])
 
         self.endpoint.firewall_active = False
-        result = assess_health(self.endpoint, stamp, audit, {"cpu": 67, "ram": 50})
-        self.assertEqual((result["score"], result["status"], result["caps"][0]["limit"]), (74, "warning", 74))
+        result = assess_health(self.endpoint, stamp, {"cpu": 67, "ram": 50})
+        self.assertEqual((result["score"], result["status"], result["security_score"]), (25, "critical", 50))
         self.endpoint.firewall_active = True
-        result = assess_health(self.endpoint, stamp, audit, {"cpu": 95, "ram": 100})
+        result = assess_health(self.endpoint, stamp, {"cpu": 95, "ram": 100})
         self.assertEqual((result["score"], [item["points"] for item in result["deductions"]]), (15, [30, 30, 25]))
 
-        audit.report_date = stamp - timedelta(hours=49)
-        self.assertIn("Security audit older than 48 hours", assess_health(self.endpoint, stamp, audit)["missing"])
+        self.endpoint.telemetry_observed_at["antivirus_active"] = (stamp - timedelta(minutes=3)).isoformat()
+        result = assess_health(self.endpoint, stamp)
+        self.assertIsNone(result["security_score"])
+        self.assertEqual(result["missing"], ["Fresh antivirus status"])
         self.endpoint.connection_started_at = stamp + timedelta(seconds=1)
-        self.assertIn("Fresh CPU reading", assess_health(self.endpoint, stamp + timedelta(seconds=2), audit)["missing"])
+        self.assertIn("Fresh CPU reading", assess_health(self.endpoint, stamp + timedelta(seconds=2))["missing"])
+
+    def test_dashboard_health_is_scored_with_missing_or_conflicting_audit(self):
+        token = Token.objects.create(user=self.license.company.admin_user)
+        stamp = now() - timedelta(seconds=5)
+        metrics = {"cpu_percent": 25, "memory_percent": 45, "disk_percent": 50,
+                   "firewall_active": True, "antivirus_active": True}
+        EndpointStatus.objects.filter(pk=self.endpoint.pk).update(
+            last_seen=stamp, last_health_check=stamp, health_sample_at=stamp,
+            telemetry_observed_at={name: stamp.isoformat() for name in metrics}, **metrics,
+        )
+
+        def row():
+            response = self.client.get("/api/endpoints/status/", HTTP_AUTHORIZATION=f"Token {token.key}",
+                                       HTTP_X_ACCOUNT_TYPE="company")
+            return response.json()["endpoints"][0]
+
+        self.assertEqual(row()["health_score"], 100)
+        report = EndpointReport.objects.create(
+            endpoint_device=self.device, mac_address=MAC, hostname=self.device.hostname, os_type="windows",
+            report_date=stamp - timedelta(days=4), risk_score=5, firewall_enabled=False,
+        )
+        for report_age in (timedelta(days=4), timedelta(minutes=1)):
+            with self.subTest(report_age=report_age):
+                EndpointReport.objects.filter(pk=report.pk).update(report_date=stamp - report_age)
+                result = row()
+                self.assertEqual(result["audit"]["risk_score"], 5)
+                self.assertEqual((result["health_score"], result["health_breakdown"]["security_score"]), (100, 100))
+
+    @override_settings(WINDOWS_SECURITY_PATCH_GRACE_DAYS=14)
+    def test_windows_security_reports_partial_and_full_coverage_without_an_audit(self):
+        self.assertEqual(self.enroll().status_code, 200)
+        token = Token.objects.create(user=self.license.company.admin_user)
+        stamp = now() - timedelta(seconds=15)
+
+        def send(offset, **sample):
+            return post(self.client, HEALTH, {
+                **IDENTITY, "os": "Windows Server", "collection_type": "telemetry",
+                "timestamp": (stamp + timedelta(seconds=offset)).isoformat(), **sample,
+            }, TEST_DEVICE_TOKEN)
+
+        def breakdown():
+            response = self.client.get("/api/endpoints/status/", HTTP_AUTHORIZATION=f"Token {token.key}",
+                                       HTTP_X_ACCOUNT_TYPE="company")
+            return response.json()["endpoints"][0]["health_breakdown"]
+
+        self.assertEqual(send(0, cpu_percent=25, memory_percent=40, disk_percent=50,
+                              firewall_active=True, antivirus_active=True).status_code, 200)
+        old_agent = breakdown()
+        self.assertEqual(old_agent["score"], 100)
+        self.assertEqual(old_agent["security_coverage"]["reporting"], 2)
+        self.assertEqual(old_agent["security_coverage"]["total"], 5)
+
+        self.assertEqual(send(2, windows_signatures_current=True, windows_patch_age_days=14,
+                              windows_system_drive_protected=True).status_code, 200)
+        full = breakdown()
+        self.assertEqual((full["score"], full["security_coverage"]["reporting"]), (85, 5))
+        self.assertIs(full["security_coverage"]["checks"]["security_updates"], False)
+        self.assertEqual(send(1, windows_patch_age_days=0).status_code, 200)
+        self.assertEqual(breakdown()["security_score"], 85)
+
+        self.assertEqual(send(3, windows_patch_age_days=True).status_code, 400)
+        self.assertEqual(send(4, windows_patch_age_days=0, firewall_active=False,
+                              windows_signatures_current=None).status_code, 200)
+        partial = breakdown()
+        self.assertEqual(partial["security_coverage"]["reporting"], 4)
+        self.assertIsNone(partial["security_coverage"]["checks"]["signatures"])
+        self.assertEqual(partial["security_score"], 65)
+        self.assertEqual(send(5, windows_signatures_current=True).status_code, 200)
+        self.assertEqual(breakdown()["security_score"], 70)
+
+        self.endpoint.refresh_from_db()
+        observed = self.endpoint.telemetry_observed_at
+        observed["windows_patch_age_days"] = (stamp - timedelta(minutes=66)).isoformat()
+        self.endpoint.save(update_fields=["telemetry_observed_at"])
+        expired = breakdown()
+        self.assertIsNone(expired["security_coverage"]["checks"]["security_updates"])
+        self.assertEqual(expired["security_coverage"]["reporting"], 4)
+        self.assertFalse(EndpointReport.objects.exists())
 
     def test_windows_metadata_only_collector_submissions(self):
         self.assertEqual(self.enroll().status_code, 200)

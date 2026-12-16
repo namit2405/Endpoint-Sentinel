@@ -2,13 +2,26 @@
 
 from datetime import timedelta
 
+from django.conf import settings
 from django.db.models import Avg, F, Q
 from django.utils.dateparse import parse_datetime
 
 SCORE_FIELDS = ("cpu_percent", "memory_percent", "disk_percent", "firewall_active", "antivirus_active")
 TELEMETRY_MAX_AGE = timedelta(minutes=2)
-AUDIT_MAX_AGE = timedelta(hours=48)
-LAST_COMPLETE_HEALTH = "last_complete_health_v1"
+LAST_COMPLETE_HEALTH = "last_complete_health_v2"
+WINDOWS_SECURITY_VALUES = "windows_security_values"
+WINDOWS_SECURITY_MAX_AGE = {
+    "windows_signatures_current": TELEMETRY_MAX_AGE,
+    "windows_patch_age_days": timedelta(minutes=65),
+    "windows_system_drive_protected": timedelta(minutes=15),
+}
+WINDOWS_SECURITY_WEIGHTS = {
+    "firewall": 30,
+    "antivirus": 30,
+    "signatures": 15,
+    "security_updates": 15,
+    "system_drive_encryption": 10,
+}
 DASHBOARD_FIELDS = ("cpu_percent", "memory_percent", "disk_percent", "uptime_seconds")
 UTILIZATION_DEDUCTIONS = (("CPU usage", 30), ("RAM usage", 30), ("Disk usage", 25))
 
@@ -26,15 +39,48 @@ def utilization_averages(endpoint_ids, at):
     }
 
 
-def assess_health(endpoint, at, audit, averages=None):
-    """Evaluate the four dashboard health inputs and explain every deduction."""
+def live_security_score(firewall, antivirus):
+    if firewall is None or antivirus is None:
+        return None
+    return 50 * (int(firewall) + int(antivirus))
+
+
+def session_reading(endpoint, name, at):
+    stamp = observed_at(endpoint, name)
+    if stamp and (endpoint.connection_started_at is None or stamp >= endpoint.connection_started_at):
+        return fresh_value(endpoint, name, at)
+    return None
+
+
+def assess_security(endpoint, at, firewall, antivirus):
+    score = live_security_score(firewall, antivirus)
+    if "windows" not in endpoint.os.lower():
+        return score, None
+
+    patch_age = session_reading(endpoint, "windows_patch_age_days", at)
+    checks = {
+        "firewall": firewall,
+        "antivirus": antivirus,
+        "signatures": session_reading(endpoint, "windows_signatures_current", at),
+        "security_updates": None if patch_age is None else patch_age < settings.WINDOWS_SECURITY_PATCH_GRACE_DAYS,
+        "system_drive_encryption": session_reading(endpoint, "windows_system_drive_protected", at),
+    }
+    reporting = [name for name, value in checks.items() if value is not None]
+    if score is not None:
+        weight = sum(WINDOWS_SECURITY_WEIGHTS[name] for name in reporting)
+        passed = sum(WINDOWS_SECURITY_WEIGHTS[name] for name in reporting if checks[name])
+        score = round(100 * passed / weight)
+        if not (firewall and antivirus):
+            score = min(score, 74)
+    return score, {"reporting": len(reporting), "total": len(checks), "checks": checks}
+
+
+def assess_health(endpoint, at, averages=None):
+    """Score live resource usage and protection status."""
     averages = averages or {}
 
     def reading(name):
-        stamp = observed_at(endpoint, name)
-        if stamp and (endpoint.connection_started_at is None or stamp >= endpoint.connection_started_at):
-            return fresh_value(endpoint, name, at)
-        return None
+        return session_reading(endpoint, name, at)
 
     cpu, ram = (reading(name) for name in ("cpu_percent", "memory_percent"))
     disk = reading("disk_percent")
@@ -47,8 +93,7 @@ def assess_health(endpoint, at, audit, averages=None):
     if fixed_drives:
         disk, drive_name = max(fixed_drives, key=lambda drive: drive[0])
     firewall, antivirus = (reading(name) for name in ("firewall_active", "antivirus_active"))
-    audit_valid = audit is not None and timedelta(0) <= at - audit.report_date <= AUDIT_MAX_AGE
-    security = audit.risk_score if audit_valid else None
+    security, coverage = assess_security(endpoint, at, firewall, antivirus)
     values = {
         "cpu_percent": averages["cpu"] if cpu is not None and averages.get("cpu") is not None else cpu,
         "memory_percent": averages["ram"] if ram is not None and averages.get("ram") is not None else ram,
@@ -58,16 +103,15 @@ def assess_health(endpoint, at, audit, averages=None):
         (cpu, "Fresh CPU reading"), (ram, "Fresh RAM reading"), (disk, "Fresh disk reading"),
         (firewall, "Fresh firewall status"), (antivirus, "Fresh antivirus status"),
     ) if value is None]
-    if not audit_valid:
-        reasons.append("Security audit older than 48 hours" if audit and audit.report_date <= at
-                       else "No valid security audit")
     result = {
         **values, "score": None, "status": "incomplete", "evaluated_at": at.isoformat(),
-        "audit_at": audit.report_date.isoformat() if audit else None, "disk_drive": drive_name,
+        "disk_drive": drive_name,
         "deductions": [], "missing": reasons, "caps": [],
         "cpu_averaged": cpu is not None and averages.get("cpu") is not None,
         "memory_averaged": ram is not None and averages.get("ram") is not None,
     }
+    if coverage is not None:
+        result["security_coverage"] = coverage
     if reasons:
         return result
 
@@ -75,26 +119,15 @@ def assess_health(endpoint, at, audit, averages=None):
     for (label, points), value in zip(UTILIZATION_DEDUCTIONS, readings):
         if 95 <= value <= 100:
             result["deductions"].append({"reason": label, "points": points})
-    score = max(0, min(100, security) - sum(item["points"] for item in result["deductions"]))
-    if not (firewall and antivirus):
-        result["caps"].append({"reason": "Firewall or antivirus is off", "limit": 74, "points": max(0, score - 74)})
-        score = min(score, 74)
+    score = max(0, security - sum(item["points"] for item in result["deductions"]))
     result.update(score=score, status="critical" if score < 50 else "warning" if score < 75 else "healthy")
     return result
 
 
 def remember_complete_health(endpoint, at):
-    from .models import EndpointReport
-
-    if not endpoint.endpoint_device_id:
-        return
-    audit = EndpointReport.objects.filter(
-        endpoint_device_id=endpoint.endpoint_device_id, report_date__range=(at - AUDIT_MAX_AGE, at),
-    ).order_by("-report_date", "-pk").first()
-    if audit is None:
-        return
-    result = assess_health(endpoint, at, audit, utilization_averages([endpoint.pk], at).get(endpoint.pk))
+    result = assess_health(endpoint, at, utilization_averages([endpoint.pk], at).get(endpoint.pk))
     if result["score"] is not None:
+        endpoint.telemetry_observed_at.pop("last_complete_health_v1", None)
         endpoint.telemetry_observed_at[LAST_COMPLETE_HEALTH] = result
         endpoint.save(update_fields=["telemetry_observed_at"])
 
@@ -103,19 +136,24 @@ def observed_at(endpoint, name):
     observations = endpoint.telemetry_observed_at or {}
     if name in observations:
         return parse_datetime(observations[name])
-    if endpoint.telemetry_observed_at is None and name != "presence":
+    if endpoint.telemetry_observed_at is None and name != "presence" and name not in WINDOWS_SECURITY_MAX_AGE:
         return endpoint.health_sample_at or endpoint.last_health_check
     return None
 
 
 def fresh_value(endpoint, name, at):
     stamp = observed_at(endpoint, name)
+    if name in WINDOWS_SECURITY_MAX_AGE:
+        if stamp and at - stamp <= WINDOWS_SECURITY_MAX_AGE[name]:
+            return (endpoint.telemetry_observed_at or {}).get(WINDOWS_SECURITY_VALUES, {}).get(name)
+        return None
     return getattr(endpoint, name) if stamp and at - stamp <= TELEMETRY_MAX_AGE else None
 
 
 def current_health(endpoint, at):
     values = [fresh_value(endpoint, name, at) for name in SCORE_FIELDS]
-    score, status = calculate_health_score(*values)
+    security, _ = assess_security(endpoint, at, *values[-2:])
+    score, status = score_from_readings(values, security)
     if status == "unknown" and any(getattr(endpoint, name) is not None for name in SCORE_FIELDS):
         return None, "stale"
     return score, status
@@ -130,6 +168,10 @@ def calculate_health_score(
 ):
     """Return (score, status) for the latest endpoint health measurements."""
     values = (cpu_percent, memory_percent, disk_percent, firewall_active, antivirus_active)
+    return score_from_readings(values, live_security_score(firewall_active, antivirus_active))
+
+
+def score_from_readings(values, security):
     if all(value is None for value in values):
         return None, "unknown"
     if any(value is None for value in values):
@@ -139,13 +181,6 @@ def calculate_health_score(
         if 95 <= value <= 100
     )
 
-    if firewall_active is False:
-        deductions += 15
-    if antivirus_active is False:
-        deductions += 15
-
-    score = max(0, 100 - deductions)
-    if not (firewall_active and antivirus_active):
-        score = min(score, 74)
+    score = max(0, security - deductions)
     status = "critical" if score < 50 else "warning" if score < 75 else "healthy"
     return score, status

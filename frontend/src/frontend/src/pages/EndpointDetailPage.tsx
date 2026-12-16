@@ -1,7 +1,6 @@
 import { Badge } from "@/components/ui/badge";
 import { LastReportedData } from "@/components/LastReportedData";
 import { SecurityHealthBadge } from "@/components/SecurityHealthBadge";
-import { securityHealthScore } from "@/lib/security-health";
 import { displayedHealthReadings, isStaleReading, offlineHealthReport } from "@/lib/endpoint-readings";
 import { Button } from "@/components/ui/button";
 import { Fragment, useState } from "react";
@@ -245,11 +244,15 @@ function ControlToggle({
   description,
   enabled,
   applicable,
+  enabledLabel = "Enabled",
+  disabledLabel = "Disabled",
 }: {
   label: string;
   description: string;
   enabled: boolean | null;
   applicable: boolean;
+  enabledLabel?: string;
+  disabledLabel?: string;
 }) {
   const isNotApplicable = !applicable;
   const isUnknown = enabled === null && !isNotApplicable;
@@ -259,8 +262,8 @@ function ControlToggle({
     : isUnknown
       ? "Unknown"
       : isEnabled
-        ? "Enabled"
-        : "Disabled";
+        ? enabledLabel
+        : disabledLabel;
   const statusClass = isEnabled
     ? "bg-success/15 text-success"
     : isUnknown || isNotApplicable
@@ -411,6 +414,7 @@ export default function EndpointDetailPage() {
   }
 
   const { audit } = endpoint;
+  const windowsSecurity = endpoint.health_breakdown?.security_coverage?.checks;
   const offline = connectionStatus(endpoint.last_seen) === "offline";
   const lastReport = offlineHealthReport(endpoint);
   const diskPercent = lastReport ? lastReport.disk_percent : audit.hardware.diskPercent;
@@ -460,7 +464,7 @@ export default function EndpointDetailPage() {
                   Virtual Machine
                 </Badge>
               )}
-              <SecurityHealthBadge score={securityHealthScore(endpoint)} label />
+              <SecurityHealthBadge endpoint={endpoint} label />
             </div>
             <dl className="mt-3 flex flex-wrap gap-x-6 gap-y-2 text-sm">
               <div className="flex items-center gap-1.5">
@@ -478,7 +482,7 @@ export default function EndpointDetailPage() {
               <div className="flex items-center gap-1.5">
                 <dt className="text-muted-foreground">Last audit</dt>
                 <dd className="font-medium text-foreground">
-                  {formatDate(audit.reportDate)}
+                  {audit.reportId == null ? "Unavailable" : formatDate(audit.reportDate)}
                 </dd>
               </div>
             </dl>
@@ -821,7 +825,7 @@ export default function EndpointDetailPage() {
       <SectionCard
         icon={<ShieldCheck className="size-4" aria-hidden="true" />}
         title="Security Controls"
-        description="Read-only status of hardening controls"
+        description="Live protection and patch status, plus hardening controls from the latest audit"
         data-ocid="endpoint_detail.security"
       >
         <div className="grid gap-3 sm:grid-cols-2">
@@ -832,11 +836,22 @@ export default function EndpointDetailPage() {
               key={c.key}
               label={c.label}
               description={c.description}
-              enabled={audit.security[c.key]}
+              enabled={c.key === "firewall" ? endpoint.firewall_active
+                : c.key === "antivirus" ? endpoint.antivirus_active : audit.security[c.key]}
               applicable={!c.applicableOs || c.applicableOs.includes(endpoint.os)}
             />
           ))}
         </div>
+        {windowsSecurity && (
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <ControlToggle label="Antivirus definitions" description="Current definitions from the active antivirus provider"
+              enabled={windowsSecurity.signatures} enabledLabel="Current" disabledLabel="Outdated" applicable />
+            <ControlToggle label="Windows security updates" description="Applicable security updates are within the patch deadline"
+              enabled={windowsSecurity.security_updates} enabledLabel="Within policy" disabledLabel="Overdue" applicable />
+            <ControlToggle label="System drive BitLocker" description="BitLocker protection is active on the Windows system drive"
+              enabled={windowsSecurity.system_drive_encryption} enabledLabel="Protected" disabledLabel="Unprotected" applicable />
+          </div>
+        )}
         <div className="mt-4 space-y-3 border-t border-border pt-4">
             <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
               Live Security Products
@@ -854,9 +869,11 @@ export default function EndpointDetailPage() {
                           <Badge className={cn("rounded-full text-xs", p.enabled ? "bg-success/15 text-success" : "bg-destructive/15 text-destructive")}>
                             {p.enabled ? "Enabled" : "Disabled"}
                           </Badge>
-                          <Badge className={cn("rounded-full text-xs", p.up_to_date ? "bg-success/15 text-success" : "bg-warning/15 text-warning")}>
-                            {p.up_to_date ? "Up to date" : "Outdated"}
-                          </Badge>
+                          {typeof p.up_to_date === "boolean" && (
+                            <Badge className={cn("rounded-full text-xs", p.up_to_date ? "bg-success/15 text-success" : "bg-warning/15 text-warning")}>
+                              {p.up_to_date ? "Up to date" : "Outdated"}
+                            </Badge>
+                          )}
                         </div>
                       </div>
                     ))}
@@ -879,9 +896,11 @@ export default function EndpointDetailPage() {
                           <Badge className={cn("rounded-full text-xs", p.enabled ? "bg-success/15 text-success" : "bg-destructive/15 text-destructive")}>
                             {p.enabled ? "Enabled" : "Disabled"}
                           </Badge>
-                          <Badge className={cn("rounded-full text-xs", p.up_to_date ? "bg-success/15 text-success" : "bg-warning/15 text-warning")}>
-                            {p.up_to_date ? "Up to date" : "Outdated"}
-                          </Badge>
+                          {typeof p.up_to_date === "boolean" && (
+                            <Badge className={cn("rounded-full text-xs", p.up_to_date ? "bg-success/15 text-success" : "bg-warning/15 text-warning")}>
+                              {p.up_to_date ? "Up to date" : "Outdated"}
+                            </Badge>
+                          )}
                         </div>
                       </div>
                     ))}
@@ -901,10 +920,12 @@ export default function EndpointDetailPage() {
         <SectionCard
           icon={<FileText className="size-4" aria-hidden="true" />}
           title="Compliance Findings"
-          description="Detected risks with impact scores"
+          description="Findings from the latest audit"
           data-ocid="endpoint_detail.findings"
         >
-          {audit.riskFindings.length === 0 ? (
+          {audit.reportId == null ? (
+            <p className="text-sm text-muted-foreground">Audit findings unavailable</p>
+          ) : audit.riskFindings.length === 0 ? (
             <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-border bg-background/60 px-4 py-10 text-center">
               <ShieldCheck className="size-8 text-success" aria-hidden="true" />
               <p className="mt-2 text-sm font-medium text-foreground">

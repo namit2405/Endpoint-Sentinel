@@ -565,7 +565,7 @@ export default function LiveStatusPage() {
                         <MetricCell value={readings.disk_percent} stale={isStaleReading(e, "disk_percent")} />
                       </TableCell>
                       <TableCell>
-                        <SecurityHealthBadge score={securityHealthScore(e)} />
+                        <SecurityHealthBadge endpoint={e} />
                       </TableCell>
                       <TableCell>
                         <HealthScoreDetails endpoint={e} />

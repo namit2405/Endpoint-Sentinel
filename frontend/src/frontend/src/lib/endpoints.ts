@@ -83,9 +83,9 @@ export async function fetchEndpoints(
           diskPercent: ep.audit?.disk_percent ?? (fresh ? ep.disk_percent ?? null : null),
         },
         security: {
-          firewall: ep.audit?.firewall_enabled ?? (fresh ? ep.firewall_active ?? null : null),
+          firewall: ep.audit?.firewall_enabled ?? null,
           encryption: ep.audit?.encryption_enabled ?? null,
-          antivirus: ep.audit?.antivirus_installed ?? (fresh ? ep.antivirus_active ?? null : null),
+          antivirus: ep.audit?.antivirus_installed ?? null,
           secureBoot: ep.audit?.secure_boot_enabled ?? null,
           tpm: ep.audit?.tpm_present ?? null,
           ssh: ep.audit?.ssh_enabled ?? null,

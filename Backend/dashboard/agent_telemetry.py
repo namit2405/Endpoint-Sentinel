@@ -13,7 +13,10 @@ from django.http import JsonResponse
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
-from .health import TELEMETRY_MAX_AGE, current_health, observed_at, remember_complete_health
+from .health import (
+    TELEMETRY_MAX_AGE, WINDOWS_SECURITY_MAX_AGE, WINDOWS_SECURITY_VALUES,
+    current_health, observed_at, remember_complete_health,
+)
 from .models import EndpointDevice, EndpointMetricsHistory, EndpointStatus, LicenseDeviceRecord
 from .presence import ONLINE_AGE
 from .services.power import normalize_mac
@@ -28,7 +31,7 @@ PRODUCT_FIELDS = ("firewall_products", "antivirus_products")
 LIST_FIELDS = PRODUCT_FIELDS + ("running_apps", "disk_details", "installed_apps")
 HEALTH_FIELDS = set(HISTORY_FIELDS + PRODUCT_FIELDS + (
     "process_count", "running_apps", "disk_details", "user_sessions", "network",
-))
+)) | WINDOWS_SECURITY_MAX_AGE.keys()
 PRESENCE_EPOCH = datetime(1970, 1, 1, tzinfo=utc_timezone.utc)
 
 
@@ -134,12 +137,17 @@ def validate_fields(data):
             if value is not None and (type(value) is not int or not 0 <= value <= limit):
                 raise TelemetryValidationError(f"Invalid {name}")
             patch[name] = value
-    for name in SECURITY_FIELDS + ("wol_enabled",):
+    for name in SECURITY_FIELDS + ("wol_enabled", "windows_signatures_current", "windows_system_drive_protected"):
         if name in data:
             value = data[name]
             if value is not None and type(value) is not bool:
                 raise TelemetryValidationError(f"Invalid {name}")
             patch[name] = value
+    if "windows_patch_age_days" in data:
+        value = data["windows_patch_age_days"]
+        if value is not None and (type(value) is not int or not 0 <= value <= 36500):
+            raise TelemetryValidationError("Invalid windows_patch_age_days")
+        patch["windows_patch_age_days"] = value
     for name in LIST_FIELDS:
         if name in data and data[name] is not None:
             patch[name] = read_list(data[name], name)
@@ -339,18 +347,21 @@ def ingest(request, *, heartbeat, source_ip=None):
             stamp = sample or received_at
             observations = dict(endpoint.telemetry_observed_at or {})
             if endpoint.telemetry_observed_at is None:
-                for name in HEALTH_FIELDS:
+                for name in HEALTH_FIELDS - WINDOWS_SECURITY_MAX_AGE.keys():
                     previous = observed_at(endpoint, name)
                     if getattr(endpoint, name) is not None and previous:
                         observations[name] = previous.isoformat()
             observed = set()
             for name in expected_fields:
                 previous = observed_at(endpoint, name)
-                if patch[name] is None or (previous and stamp <= previous):
+                windows_check = name in WINDOWS_SECURITY_MAX_AGE
+                if (patch[name] is None and not windows_check) or (previous and stamp <= previous):
                     patch.pop(name)
                 else:
                     observations[name] = stamp.isoformat()
                     observed.add(name)
+                    if windows_check:
+                        observations.setdefault(WINDOWS_SECURITY_VALUES, {})[name] = patch.pop(name)
             new_health = bool(observed)
             if "user_sessions" in observed:
                 active = [session["username"] for session in patch["user_sessions"] if session["state"] == "active"]
@@ -410,6 +421,7 @@ def ingest(request, *, heartbeat, source_ip=None):
                     health_status=endpoint.health_status, health_score=endpoint.health_score,
                     **{name: patch.get(name) for name in HISTORY_FIELDS},
                 )
+            if history_fields or observed.intersection(WINDOWS_SECURITY_MAX_AGE):
                 remember_complete_health(endpoint, received_at)
             if qualifies and modern_telemetry and device and "windows" in endpoint.os.lower():
                 record_core_telemetry(device, version, stamp, received_at)

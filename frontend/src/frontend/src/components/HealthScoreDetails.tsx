@@ -51,7 +51,7 @@ export function HealthScoreDetails({ endpoint }: { endpoint: EndpointStatus }) {
                 </ul>
               </div>
             )}
-            <p className="text-muted-foreground">Assessed {new Date(details.evaluated_at).toLocaleString()}{details.audit_at && ` · Security audit ${new Date(details.audit_at).toLocaleString()}`}</p>
+            <p className="text-muted-foreground">Assessed {new Date(details.evaluated_at).toLocaleString()}</p>
           </div>
         ) : <p className="text-sm text-muted-foreground">A complete health assessment has not been recorded.</p>}
         {offline && report?.observed_at && (

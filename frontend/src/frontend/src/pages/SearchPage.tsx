@@ -90,7 +90,7 @@ function scoreEndpoint(
 
   // Structured predicates always win when present.
   if (firewallDisabled) {
-    const disabled = !endpoint.firewall_active || !audit.security.firewall;
+    const disabled = endpoint.firewall_active === false;
     if (!disabled) return null;
     return { endpoint, score: 1000, matchedField: "Firewall disabled" };
   }
@@ -474,7 +474,7 @@ export default function SearchPage() {
                       </div>
 
                       <div className="flex shrink-0 flex-wrap items-center gap-2">
-                        <SecurityHealthBadge score={securityHealthScore(endpoint)} label />
+                        <SecurityHealthBadge endpoint={endpoint} label />
                         <span
                           className={cn(
                             "inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold capitalize",

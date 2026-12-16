@@ -445,13 +445,6 @@ class Command(BaseCommand):
                     self.stdout.write(
                         self.style.WARNING(f'  ⊘ Updated: {hostname} — {report_name}')
                     )
-                
-                # Sync security controls from report to EndpointStatus
-                if endpoint_status:
-                    EndpointStatus.objects.filter(pk=endpoint_status.pk, last_health_check__isnull=True).update(
-                        firewall_active=parsed_data.get("firewall_enabled"),
-                        antivirus_active=parsed_data.get("antivirus_installed"),
-                    )
             except Exception:
                 failed += 1
                 logger.exception("B2 audit report import failed")

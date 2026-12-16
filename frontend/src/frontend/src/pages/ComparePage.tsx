@@ -122,7 +122,7 @@ const ROWS: CompareRow[] = [
     getValue: (e) => ({
       raw: securityHealthScore(e),
       display: (
-        <SecurityHealthBadge score={securityHealthScore(e)} />
+        <SecurityHealthBadge endpoint={e} />
       ),
     }),
   },

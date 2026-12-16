@@ -12,8 +12,8 @@ describe("Live Status Security Health filter", () => {
     });
     await user.selectOptions(trigger, screen.getByRole("option", { name: "Critical security (below 50)" }));
 
-    // The low audit score remains visible.
-    expect(screen.getByText("srv-staging-11")).toBeInTheDocument();
-    expect(screen.queryByText("srv-backup-04")).not.toBeInTheDocument();
+    // The endpoint reporting both controls disabled remains visible.
+    expect(screen.getByText("srv-backup-04")).toBeInTheDocument();
+    expect(screen.queryByText("srv-staging-11")).not.toBeInTheDocument();
   }, 30000);
 });

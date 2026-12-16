@@ -73,7 +73,7 @@ describe("Live Status page", () => {
     expect(screen.queryByText("srv-web-01")).not.toBeInTheDocument();
   });
 
-  it("sorts by Security Health and shows the audit score before overall health", async () => {
+  it("sorts by live Security Health and scores endpoints without an audit", async () => {
     const { user, navigateTo } = renderApp();
     await navigateTo("Current Status");
 
@@ -86,7 +86,14 @@ describe("Live Status page", () => {
     expect(headings.indexOf("Security Health")).toBeLessThan(headings.indexOf("Health"));
     await user.click(screen.getByRole("button", { name: /Sort by Security Health/ }));
     const sortedRows = screen.getAllByRole("row");
-    expect(sortedRows[1]).toHaveTextContent("srv-staging-11");
-    expect(within(sortedRows[1]).getByRole("cell", { name: "3" })).toBeInTheDocument();
+    expect(sortedRows[1]).toHaveTextContent("srv-backup-04");
+    const securityColumn = headings.indexOf("Security Health");
+    expect(within(sortedRows[1]).getAllByRole("cell")[securityColumn]).toHaveTextContent("0");
+    expect(within(sortedRows[1]).getAllByRole("cell")[securityColumn]).toHaveTextContent("2/5 reporting");
+    const allChecks = screen.getByRole("row", { name: /ws-fin-01/ });
+    expect(within(allChecks).getAllByRole("cell")[securityColumn]).toHaveTextContent("5/5 reporting");
+    const withoutAudit = screen.getByRole("row", { name: /srv-staging-11/ });
+    expect(within(withoutAudit).getAllByRole("cell")[securityColumn]).toHaveTextContent("100");
+    expect(within(withoutAudit).getAllByRole("cell")[headings.indexOf("Health")]).toHaveTextContent("84");
   }, 30000);
 });

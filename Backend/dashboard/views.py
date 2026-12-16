@@ -104,7 +104,7 @@ def endpoints_status(request):
         status = presence_at(ep.last_seen, _now)
         selected = by_device.get(ep.endpoint_device_id, []) if ep.endpoint_device_id else by_mac.get(ep.mac_address, [])
         latest_report = selected[0] if selected else None
-        health = assess_health(ep, _now, latest_report, averages.get(ep.pk)) if status != "offline" else None
+        health = assess_health(ep, _now, averages.get(ep.pk)) if status != "offline" else None
         readings = {
             name: fresh_value(ep, name, _now)
             for name in ("cpu_percent", "memory_percent", "disk_percent", "uptime_seconds",
@@ -118,8 +118,7 @@ def endpoints_status(request):
             recorded = (ep.telemetry_observed_at or {}).get(LAST_COMPLETE_HEALTH)
             if not recorded:
                 evaluated_at = ep.last_health_check or sample_at
-                prior_audit = next((report for report in selected if report.report_date <= evaluated_at), None)
-                recorded = assess_health(ep, evaluated_at, prior_audit)
+                recorded = assess_health(ep, evaluated_at)
             timestamps = {name: observed_at(ep, name) for name in DASHBOARD_FIELDS}
             last_reported_health = {
                 "sample_at": sample_at.isoformat(),

@@ -20,6 +20,10 @@ export function fleetFixture() {
     const offline = index === 5 || index >= 17;
     const delayed = index === 1 || index === 8;
     const firewall = ![2, 4, 5].includes(index);
+    const antivirus = index !== 2;
+    const healthScore = index === 16 ? null : index === 5 ? 20 : index === 2 ? 0 : index === 4 ? 50 : index === 1 ? 65 : 84;
+    const healthStatus = index === 16 ? "incomplete" : index === 5 || index === 2 ? "critical"
+      : [1, 4].includes(index) ? "warning" : "healthy";
     const os = index === 6 ? "macOS" : [2, 3, 4, 5].includes(index) ? "Windows" : "Linux";
     const age = offline ? 3_600_000 : delayed ? 90_000 : 20_000;
     const findings = index === 2 ? [
@@ -34,15 +38,33 @@ export function fleetFixture() {
       connection_started_at: new Date(now - 3_600_000).toISOString(),
       cpu_percent: index === 5 ? 0 : 20 + index, memory_percent: index === 7 ? 92 : 41 + index,
       disk_percent: 41 + index, uptime_seconds: 4242, wol_enabled: index === 3,
-      health_score: index === 16 ? null : index === 5 ? 20 : index === 2 ? 36 : [1, 4].includes(index) ? 65 : 84,
-      health_status: index === 16 ? "incomplete" : index === 5 || index === 2 ? "critical" : [1, 4].includes(index) ? "warning" : "healthy",
+      health_score: healthScore,
+      health_status: healthStatus,
+      health_breakdown: offline ? null : {
+        cpu_percent: 20 + index, memory_percent: 41 + index, disk_percent: 41 + index,
+        security_score: 50 * (Number(firewall) + Number(antivirus)),
+        ...(os === "Windows" ? { security_coverage: {
+          reporting: index === 3 ? 5 : 2, total: 5,
+          checks: {
+            firewall, antivirus,
+            signatures: index === 3 ? true : null,
+            security_updates: index === 3 ? true : null,
+            system_drive_encryption: index === 3 ? true : null,
+          },
+        } } : {}),
+        score: healthScore,
+        status: healthStatus,
+        evaluated_at: new Date(now - 20_000).toISOString(),
+        cpu_averaged: false, memory_averaged: false, disk_drive: null,
+        deductions: [], caps: [], missing: index === 16 ? ["Fresh disk reading"] : [],
+      },
       ...(index === 5 ? { last_reported_health: {
         sample_at: new Date(now - age).toISOString(), cpu_percent: 0, memory_percent: 46,
         disk_percent: null, health_score: null, health_status: "incomplete",
         breakdown: {
           cpu_percent: 0, memory_percent: 46, disk_percent: null, security_score: 75,
           score: null, status: "incomplete", evaluated_at: new Date(now - age).toISOString(),
-          audit_at: null, cpu_averaged: false, memory_averaged: false, disk_drive: null,
+          cpu_averaged: false, memory_averaged: false, disk_drive: null,
           deductions: [], caps: [], missing: ["Fresh disk reading"],
         },
       } } : index >= 17 ? { last_reported_health: {
@@ -50,7 +72,7 @@ export function fleetFixture() {
         memory_percent: 41 + index, disk_percent: 41 + index,
         health_score: [75, 50, 0][index - 17], health_status: ["healthy", "warning", "critical"][index - 17],
       } } : {}),
-      firewall_active: firewall, antivirus_active: true,
+      firewall_active: firewall, antivirus_active: antivirus,
       ...(index === 3 ? { process_count: 5, running_apps: [
         { name: "chrome", display_name: "Google Chrome", pid: 552, cpu_percent: 1.25, memory_mb: 110.5 },
         { name: "Chrome.exe", pid: 7900, cpu_percent: 2.5, memory_mb: 47.2 },
@@ -60,7 +82,7 @@ export function fleetFixture() {
       ] } : {}),
       ...(index === 0 ? { user_sessions: [{ id: 1, username: "lab-console", state: "active", type: "console" }] }
         : index === 1 ? { user_sessions: [], last_active_user: "lab-remote" } : {}),
-      audit: {
+      audit: index === 8 ? null : {
         report_id: index + 1, report_date: "2026-01-01T10:00:00Z",
         s3_object_key: "Linux/" + hostname + "/audit.html",
         cpu: "8 cores", cpu_model: "Intel Xeon E5-2680 v4", ram: "32 GB", architecture: "x86_64",
@@ -121,7 +143,7 @@ export const labFetch = vi.fn(async (input: RequestInfo | URL, options?: Request
   }
   const download = /^\/api\/dashboard\/machine\/(\d+)\/download\/$/.exec(path);
   if (download) {
-    const report = visible.find((endpoint) => endpoint.audit.report_id === Number(download[1]));
+    const report = visible.find((endpoint) => endpoint.audit?.report_id === Number(download[1]));
     return report ? new Response("<html>Audit report</html>", { headers: { "Content-Type": "text/html" } }) : json({}, 404);
   }
   return json({ error: "Unrecognized lab request" }, 404);

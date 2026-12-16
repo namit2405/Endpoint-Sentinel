@@ -977,7 +977,7 @@ export default function InventoryPage() {
                       {e.audit.hardware.ramGb} GB
                     </TableCell>
                     <TableCell>
-                      <SecurityHealthBadge score={securityHealthScore(e)} ocid={`inventory.row.${i + 1}.risk`} />
+                      <SecurityHealthBadge endpoint={e} ocid={`inventory.row.${i + 1}.risk`} />
                     </TableCell>
                     <TableCell className="text-muted-foreground">
                       {timeAgo(e.last_seen)}

@@ -60,10 +60,17 @@ export type HealthCategory = "healthy" | "warning" | "unscored";
 export type EndpointHealthGroup = HealthCategory | `offline-${HealthCategory}`;
 export type HealthFilter = "all" | EndpointHealthGroup;
 
+export interface WindowsSecurityCoverage {
+  reporting: number;
+  total: number;
+  checks: Record<"firewall" | "antivirus" | "signatures" | "security_updates" | "system_drive_encryption", boolean | null>;
+}
+
 export interface HealthBreakdown {
   score: number | null;
   status: HealthStatus;
   security_score: number | null;
+  security_coverage?: WindowsSecurityCoverage;
   cpu_percent: number | null;
   memory_percent: number | null;
   disk_percent: number | null;
@@ -71,7 +78,6 @@ export interface HealthBreakdown {
   memory_averaged: boolean;
   disk_drive: string | null;
   evaluated_at: string;
-  audit_at: string | null;
   deductions: { reason: string; points: number }[];
   caps: { reason: string; limit: number; points: number }[];
   missing: string[];
@@ -106,7 +112,7 @@ export type DeviceType = "physical" | "vm" | "container";
 export interface SecurityProduct {
   name: string;
   enabled: boolean;
-  up_to_date: boolean;
+  up_to_date?: boolean;
 }
 
 export interface DiskDetail {
