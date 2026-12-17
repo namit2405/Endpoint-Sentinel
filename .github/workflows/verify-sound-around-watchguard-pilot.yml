@@ -1,0 +1,89 @@
+name: Verify Sound Around WatchGuard pilot
+on:
+  workflow_dispatch:
+    inputs:
+      authorization:
+        description: Enter VERIFY SOUND AROUND PILOT ONLY
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: endpoint-sentinel-production
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: >-
+      github.repository == 'namit2405/Endpoint-Sentinel' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && inputs.authorization == 'VERIFY SOUND AROUND PILOT ONLY'
+    environment: production
+    runs-on: ubuntu-latest
+    steps:
+      - name: Observe scheduled definitions telemetry without writing to production
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          fingerprint: ${{ secrets.DEPLOY_HOST_FINGERPRINT || vars.DEPLOY_HOST_FINGERPRINT }}
+          command_timeout: 6m
+          script: |
+            set -euo pipefail
+            [[ "$(hostname -s | tr '[:upper:]' '[:lower:]')" == sa-webserver01 ]]
+            [[ "$(docker inspect --format '{{.State.Health.Status}}' endpoint-sentinel)" == healthy ]]
+            docker exec -i endpoint-sentinel python -u manage.py shell <<'PY'
+            from datetime import timedelta
+            from time import monotonic, sleep
+
+            from django.conf import settings
+            from django.db import connection
+            from django.utils import timezone
+            from dashboard.health import assess_security, observed_at
+            from dashboard.models import EndpointDevice, EndpointStatus
+
+            if (not settings.ENDPOINT_SENTINEL_PRODUCTION
+                    or settings.DATABASES["default"]["NAME"] != "endpoint_sentinel"
+                    or settings.AGENT_PUBLIC_ORIGIN.rstrip("/") != "https://47.21.197.149"):
+                raise SystemExit("Unexpected production configuration.")
+            with connection.cursor() as cursor:
+                cursor.execute("SET default_transaction_read_only = on")
+            device = EndpointDevice.objects.get(
+                company_id=4, company__name__iexact="Sound Around",
+                hostname__iexact="MINIPC-0C57A", is_active=True,
+            )
+            endpoint = EndpointStatus.objects.get(endpoint_device=device)
+            started = monotonic()
+            previous = None
+            first = None
+            changes = 0
+            while True:
+                endpoint.refresh_from_db()
+                now = timezone.now()
+                raw = endpoint.telemetry_observed_at or {}
+                checked = observed_at(endpoint, "windows_signatures_current")
+                _, coverage = assess_security(endpoint, now, endpoint.firewall_active, endpoint.antivirus_active)
+                signature = coverage["checks"]["signatures"] if coverage else None
+                seen_age = (now - endpoint.last_seen).total_seconds() if endpoint.last_seen else None
+                seconds = int(monotonic() - started)
+                print(f"t={seconds}s online_age={seen_age} agent={raw.get('validated_version')} "
+                      f"definitions={signature} observed={checked}", flush=True)
+                if (raw.get("validated_version") != "2.1.6" or seen_age is None or seen_age > 90
+                        or signature is not True or not checked):
+                    raise SystemExit("MINIPC did not continuously report Current on 2.1.6.")
+                if first is None:
+                    first = checked
+                elif checked < previous:
+                    raise SystemExit("The definition observation regressed.")
+                if checked != previous:
+                    changes += 1
+                    previous = checked
+                if seconds >= 155 and changes >= 4 and checked - first > timedelta(minutes=2):
+                    print("Verified scheduled Current on 2.1.6 for more than two minutes.", flush=True)
+                    break
+                if seconds >= 210:
+                    raise SystemExit("Definition telemetry did not advance for the required interval.")
+                sleep(12)
+            PY
