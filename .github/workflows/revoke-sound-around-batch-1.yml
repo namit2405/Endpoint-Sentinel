@@ -1,0 +1,61 @@
+name: Revoke Sound Around enrollment batch 1
+on:
+  workflow_dispatch:
+    inputs:
+      authorization:
+        description: Enter REVOKE SOUND AROUND BATCH 1 ONLY
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: endpoint-sentinel-production
+  cancel-in-progress: false
+
+jobs:
+  revoke:
+    if: >-
+      github.repository == 'namit2405/Endpoint-Sentinel' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && inputs.authorization == 'REVOKE SOUND AROUND BATCH 1 ONLY'
+    environment: production
+    runs-on: ubuntu-latest
+    steps:
+      - name: Revoke and verify the specific Sound Around enrollment batch
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          fingerprint: ${{ secrets.DEPLOY_HOST_FINGERPRINT || vars.DEPLOY_HOST_FINGERPRINT }}
+          command_timeout: 4m
+          script: |
+            set -euo pipefail
+            [[ "$(hostname -s | tr '[:upper:]' '[:lower:]')" == sa-webserver01 ]]
+            exec 9>/data/endpoint-sentinel/deployment/.application-release.lock
+            flock -n 9
+            docker exec -i endpoint-sentinel python manage.py shell <<'PY'
+            from django.conf import settings
+            from django.core.management import call_command
+            from django.db import transaction
+            from dashboard.models import WindowsDeploymentBatch
+
+            if (not settings.ENDPOINT_SENTINEL_PRODUCTION
+                    or settings.DATABASES["default"]["NAME"] != "endpoint_sentinel"
+                    or settings.AGENT_PUBLIC_ORIGIN.rstrip("/") != "https://47.21.197.149"
+                    or settings.WINDOWS_STANDALONE_COMPANY_ID != 4):
+                raise SystemExit("Production enrollment configuration did not match.")
+            with transaction.atomic():
+                batch = WindowsDeploymentBatch.objects.select_for_update().get(
+                    pk=1, license_id=6, license__company_id=4, license__company__name__iexact="Sound Around"
+                )
+                if batch.device_limit != 100 or batch.expires_at is not None:
+                    raise SystemExit("Enrollment batch scope did not match.")
+                if batch.revoked_at is None:
+                    call_command("windows_deployment_grant", "revoke-batch", str(batch.pk))
+                batch.refresh_from_db(fields=["revoked_at"])
+                if batch.revoked_at is None:
+                    raise SystemExit("Revocation could not be verified.")
+            print("Sound Around enrollment batch 1 revocation verified.")
+            PY
