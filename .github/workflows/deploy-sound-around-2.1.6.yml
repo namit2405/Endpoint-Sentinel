@@ -1,0 +1,74 @@
+name: Deploy Sound Around Windows 2.1.6
+on:
+  workflow_dispatch:
+    inputs:
+      authorization:
+        description: Enter ENABLE AND DEPLOY SOUND AROUND 2.1.6 ONLY
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: endpoint-sentinel-production
+  cancel-in-progress: false
+
+jobs:
+  rollout:
+    if: >-
+      github.repository == 'namit2405/Endpoint-Sentinel' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && inputs.authorization == 'ENABLE AND DEPLOY SOUND AROUND 2.1.6 ONLY'
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Require the completed read-only production pilot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api 'repos/${{ github.repository }}/actions/runs/50142537395' |
+            jq -e '.conclusion == "success" and .name == "Verify Sound Around WatchGuard pilot" and .head_sha == "c7fbfd66af39fabe2c6934d03df0a1cc34be3fbc"' >/dev/null
+      - name: Transfer verified release packages and perform the scoped rollout
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_HOST_FINGERPRINT: ${{ secrets.DEPLOY_HOST_FINGERPRINT || vars.DEPLOY_HOST_FINGERPRINT }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$DEPLOY_HOST" =~ ^[A-Za-z0-9.-]+$ && "$DEPLOY_USER" =~ ^[A-Za-z0-9._-]+$ ]]
+          [[ "$DEPLOY_HOST_FINGERPRINT" =~ ^SHA256:[A-Za-z0-9+/]+={0,2}$ ]]
+          cd docker/sound-around-2.1.6
+          printf '%s\n' \
+            'eee541b29a6d73fbe2c429b41438fecf715a31869ad36af40c7fb3444f7befa7  2.1.3.json' \
+            'd2c28c0830abe3a3115be825b132117bd33b88bf46cd6ea4e26fe5ed0e53aa15  2.1.6.json' |
+            sha256sum --check --strict
+          scratch=$(mktemp -d)
+          remote=''
+          printf '%s\n' "$DEPLOY_SSH_KEY" | tr -d '\r' > "$scratch/key"
+          ssh-keyscan -T 8 "$DEPLOY_HOST" > "$scratch/scanned" 2>/dev/null
+          while IFS= read -r key; do
+            scan=$(printf '%s\n' "$key" | ssh-keygen -lf - | awk '{print $2}')
+            if [[ "$scan" == "$DEPLOY_HOST_FINGERPRINT" ]]; then printf '%s\n' "$key" >> "$scratch/known"; fi
+          done < "$scratch/scanned"
+          test -s "$scratch/known"
+          opts=(-i "$scratch/key" -o "UserKnownHostsFile=$scratch/known" -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -o BatchMode=yes -o IdentitiesOnly=yes -o ServerAliveInterval=20)
+          address="$DEPLOY_USER@$DEPLOY_HOST"
+          cleanup() {
+            if [[ "$remote" =~ ^/tmp/es-sound-around-[A-Za-z0-9]{8,24}$ ]]; then
+              ssh "${opts[@]}" "$address" "rm -f -- '$remote/2.1.3.json' '$remote/2.1.6.json' '$remote/rollout.py' '$remote/rollout.sh' && rmdir -- '$remote'" || true
+            fi
+            rm -f -- "$scratch/key" "$scratch/scanned" "$scratch/known"
+            rmdir -- "$scratch"
+          }
+          trap cleanup EXIT
+          remote=$(ssh "${opts[@]}" "$address" 'umask 077; mktemp -d /tmp/es-sound-around-XXXXXXXXXXXX')
+          [[ "$remote" =~ ^/tmp/es-sound-around-[A-Za-z0-9]{8,24}$ ]]
+          scp "${opts[@]}" 2.1.3.json 2.1.6.json rollout.py rollout.sh "$address:$remote/"
+          ssh "${opts[@]}" "$address" "bash '$remote/rollout.sh' '$remote'"
