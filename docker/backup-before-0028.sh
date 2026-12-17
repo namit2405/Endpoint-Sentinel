@@ -28,6 +28,7 @@ release=${BACKUP_RELEASE:-0028}
 case "$release" in
     0028) expected_baseline=0027_endpoint_measurement_freshness ;;
     0029) expected_baseline=0028_windows_agent_updates ;;
+    0030) expected_baseline=0029_windows_deployment_grants ;;
     *) echo 'Invalid approved backup target.' >&2; exit 2 ;;
 esac
 [[ "$baseline" == "$expected_baseline" ]] || { echo "Expected dashboard migration $expected_baseline." >&2; exit 2; }

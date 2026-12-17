@@ -361,8 +361,9 @@ class TelemetryMigrationTests(TransactionTestCase):
         freshness = ("dashboard", "0027_endpoint_measurement_freshness")
         updates = ("dashboard", "0028_windows_agent_updates")
         grants = ("dashboard", "0029_windows_deployment_grants")
+        batches = ("dashboard", "0030_windows_deployment_batches")
         executor = MigrationExecutor(connection)
-        self.addCleanup(lambda: MigrationExecutor(connection).migrate([grants]))
+        self.addCleanup(lambda: MigrationExecutor(connection).migrate([batches]))
         executor.migrate([previous])
         old_apps = executor.loader.project_state([previous]).apps
 
@@ -414,13 +415,12 @@ class TelemetryMigrationTests(TransactionTestCase):
         executor = MigrationExecutor(connection)
         self.assertIn(updates, executor.loader.applied_migrations)
         self.assertNotIn(grants, executor.loader.applied_migrations)
-        with self.assertRaisesMessage(CommandError, "0029_windows_deployment_grants"):
-            call_command("verify_runtime", stdout=StringIO())
-        call_command("migrate_release", expected_database=database, release="0029", stdout=StringIO())
-        self.assertNotIn(grants, MigrationExecutor(connection).loader.applied_migrations)
         call_command("migrate_release", expected_database=database, release="0029", apply=True, stdout=StringIO())
+        call_command("migrate_release", expected_database=database, release="0030", stdout=StringIO())
+        self.assertNotIn(batches, MigrationExecutor(connection).loader.applied_migrations)
+        call_command("migrate_release", expected_database=database, release="0030", apply=True, stdout=StringIO())
         executor = MigrationExecutor(connection)
-        self.assertIn(grants, executor.loader.applied_migrations)
+        self.assertIn(batches, executor.loader.applied_migrations)
         migrated_apps = executor.loader.project_state().apps
         for (name, pk), before in snapshots.items():
             migrated = migrated_apps.get_model("dashboard", name)

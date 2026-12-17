@@ -1,11 +1,16 @@
+import json
 from datetime import timedelta
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from django.core.management import call_command
 from django.test import TestCase, override_settings
 from django.utils.timezone import now
 
 from .agent_telemetry import token_digest
-from .models import Company, EndpointDevice, License, LicenseDeviceRecord, WindowsDeploymentGrant
+from .models import Company, EndpointDevice, License, LicenseDeviceRecord, WindowsDeploymentBatch, WindowsDeploymentGrant
 from .windows_package import windows_bootstrap_enabled, windows_package_enabled
 
 
@@ -79,3 +84,54 @@ class WindowsDeploymentGrantTests(TestCase):
         self.assertIsNone(self.authorization.activation)
         self.assertFalse(EndpointDevice.objects.exists())
         self.assertEqual(LicenseDeviceRecord.objects.count(), 1)
+
+    def test_one_batch_enrolls_multiple_devices_and_enforces_its_own_limit(self):
+        self.license.device_limit = 3
+        self.license.save(update_fields=["device_limit"])
+        authorization = "esb_" + "d" * 43
+        batch = WindowsDeploymentBatch.objects.create(
+            license=self.license, device_limit=2, token_digest=token_digest(authorization),
+        )
+
+        self.assertEqual(self.enroll(authorization).status_code, 200)
+        self.assertEqual(self.enroll(authorization).status_code, 200)
+        self.assertEqual(self.enroll(authorization, device_token="c" * 43).status_code, 409)
+        self.assertEqual(self.enroll(
+            authorization, hostname="SECOND-LAB-PC", mac_address="02:13:14:15:16:18", device_token="e" * 43,
+        ).status_code, 200)
+        self.assertEqual(self.enroll(
+            authorization, hostname="THIRD-LAB-PC", mac_address="02:13:14:15:16:19", device_token="f" * 43,
+        ).status_code, 409)
+        self.assertEqual(batch.windowsdeploymentgrant_set.filter(activation__isnull=False).count(), 2)
+        self.assertEqual(LicenseDeviceRecord.objects.count(), 2)
+        self.assertTrue(windows_bootstrap_enabled(EndpointDevice.objects.get(mac_address=self.mac)))
+
+    def test_an_expired_or_revoked_batch_cannot_enroll(self):
+        authorization = "esb_" + "d" * 43
+        batch = WindowsDeploymentBatch.objects.create(
+            license=self.license, device_limit=100, token_digest=token_digest(authorization),
+            expires_at=now() - timedelta(minutes=1),
+        )
+        self.assertEqual(self.enroll(authorization).status_code, 401)
+        batch.expires_at = None
+        batch.revoked_at = now()
+        batch.save(update_fields=["expires_at", "revoked_at"])
+        self.assertEqual(self.enroll(authorization).status_code, 401)
+        self.assertFalse(EndpointDevice.objects.exists())
+
+    def test_issuer_creates_revocable_nonexpiring_batch_without_printing_token(self):
+        stdout = StringIO()
+        with TemporaryDirectory() as directory:
+            authorization = Path(directory) / "batch.json"
+            call_command(
+                "windows_deployment_grant", "issue-batch", "--license-id", str(self.license.pk),
+                "--devices", "100", "--no-expiry", "--output", str(authorization), stdout=stdout,
+            )
+            payload = json.loads(authorization.read_text(encoding="utf-8"))
+        batch = WindowsDeploymentBatch.objects.get(pk=payload["id"])
+        self.assertEqual(batch.device_limit, 100)
+        self.assertIsNone(batch.expires_at)
+        self.assertEqual(batch.token_digest, token_digest(payload["grant"]))
+        self.assertNotIn(payload["grant"], stdout.getvalue())
+        call_command("windows_deployment_grant", "revoke-batch", str(batch.pk))
+        self.assertEqual(self.enroll(payload["grant"]).status_code, 401)

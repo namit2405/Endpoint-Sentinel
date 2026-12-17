@@ -32,6 +32,7 @@ jobs:
       - name: Issue one scoped grant and seal it to the workstation
         uses: appleboy/ssh-action@v1.2.0
         env:
+          GRANT_MODE: device
           GRANT_RECIPIENT: ${{ inputs.recipient_public_key }}
           RELEASE_COMMIT: ${{ github.sha }}
         with:
@@ -39,6 +40,6 @@ jobs:
           username: ${{ secrets.DEPLOY_USER }}
           key: ${{ secrets.DEPLOY_SSH_KEY }}
           fingerprint: ${{ secrets.DEPLOY_HOST_FINGERPRINT || vars.DEPLOY_HOST_FINGERPRINT }}
-          envs: GRANT_RECIPIENT,RELEASE_COMMIT
+          envs: GRANT_MODE,GRANT_RECIPIENT,RELEASE_COMMIT
           command_timeout: 4m
           script_path: docker/issue-sa4new-grant.sh

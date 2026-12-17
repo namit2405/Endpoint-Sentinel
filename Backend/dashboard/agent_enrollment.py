@@ -17,7 +17,10 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
 from .agent_telemetry import bearer_token, device_authorized, matching_mac, object_body, read_text, resolve_device, token_digest
-from .models import EndpointDevice, EndpointStatus, License, LicenseDeviceRecord, LicenseUsageLog, WindowsDeploymentGrant
+from .models import (
+    EndpointDevice, EndpointStatus, License, LicenseDeviceRecord, LicenseUsageLog,
+    WindowsDeploymentBatch, WindowsDeploymentGrant,
+)
 from .services.power import normalize_mac
 from .health import TELEMETRY_MAX_AGE
 from .api_views import _account_type
@@ -31,7 +34,8 @@ def enroll_windows(request):
     """Enroll an authorized Windows device without exposing a database account."""
     key = settings.WINDOWS_ENROLLMENT_KEY
     supplied = bearer_token(request)
-    scoped = bool(supplied and re.fullmatch(r"esw_[A-Za-z0-9_-]{43}", supplied))
+    scoped = bool(supplied and re.fullmatch(r"es[wb]_[A-Za-z0-9_-]{43}", supplied))
+    batch_enrollment = scoped and supplied.startswith("esb_")
     if not scoped and (not supplied or not key or not compare_digest(token_digest(supplied), token_digest(key))):
         return JsonResponse({"error": "Unauthorized"}, status=401)
     production = settings.ENDPOINT_SENTINEL_PRODUCTION
@@ -60,15 +64,31 @@ def enroll_windows(request):
     try:
         with transaction.atomic():
             grant = None
+            batch = None
             licenses = License.objects.select_for_update(of=("self",))
             if scoped:
-                grant = WindowsDeploymentGrant.objects.select_for_update().filter(
-                    token_digest=token_digest(supplied),
-                ).first()
-                if (not grant or grant.revoked_at or grant.expires_at <= now()
-                        or grant.mac_address != proposed_mac):
-                    return JsonResponse({"error": "Invalid deployment authorization"}, status=401)
-                licenses = licenses.filter(pk=grant.license_id, company_id=settings.WINDOWS_STANDALONE_COMPANY_ID,
+                if batch_enrollment:
+                    batch = WindowsDeploymentBatch.objects.select_for_update().filter(
+                        token_digest=token_digest(supplied),
+                    ).first()
+                    if not batch or batch.revoked_at or (batch.expires_at and batch.expires_at <= now()):
+                        return JsonResponse({"error": "Invalid deployment authorization"}, status=401)
+                    batch_grants = WindowsDeploymentGrant.objects.filter(batch=batch)
+                    grant = batch_grants.select_for_update().filter(mac_address=proposed_mac).first()
+                    if grant and grant.revoked_at:
+                        return JsonResponse({"error": "Invalid deployment authorization"}, status=401)
+                    if not grant and batch_grants.count() >= batch.device_limit:
+                        return JsonResponse({"error": "Rollout device limit reached"}, status=409)
+                    authorized_license = batch.license_id
+                else:
+                    grant = WindowsDeploymentGrant.objects.select_for_update().filter(
+                        token_digest=token_digest(supplied), batch__isnull=True,
+                    ).first()
+                    if (not grant or grant.revoked_at or not grant.expires_at or grant.expires_at <= now()
+                            or grant.mac_address != proposed_mac):
+                        return JsonResponse({"error": "Invalid deployment authorization"}, status=401)
+                    authorized_license = grant.license_id
+                licenses = licenses.filter(pk=authorized_license, company_id=settings.WINDOWS_STANDALONE_COMPANY_ID,
                                            company__status="active")
                 if production:
                     if not settings.WINDOWS_PILOT_CATALOG_SHA256 or not settings.WINDOWS_PACKAGE_SIGNER_THUMBPRINT:
@@ -155,7 +175,12 @@ def enroll_windows(request):
             elif activation.endpoint_device_id is None:
                 activation.endpoint_device = device
                 activation.save(update_fields=["endpoint_device"])
-            if grant and grant.activation_id is None:
+            if batch and not grant:
+                WindowsDeploymentGrant.objects.create(
+                    batch=batch, license=license_obj, mac_address=proposed_mac, activation=activation,
+                    token_digest=token_digest(f"{supplied}:{proposed_mac}"), expires_at=batch.expires_at,
+                )
+            elif grant and grant.activation_id is None:
                 grant.activation = activation
                 grant.save(update_fields=["activation"])
         return JsonResponse({"status": "ok", "mac_address": device.mac_address})

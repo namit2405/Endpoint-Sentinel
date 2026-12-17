@@ -882,11 +882,26 @@ class WindowsUpdateStatus(models.Model):
     verified_at = models.DateTimeField(null=True)
 
 
+class WindowsDeploymentBatch(models.Model):
+    token_digest = models.CharField(max_length=64, unique=True)
+    license = models.ForeignKey(License, on_delete=models.PROTECT)
+    device_limit = models.PositiveIntegerField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField(null=True)
+    revoked_at = models.DateTimeField(null=True)
+
+
 class WindowsDeploymentGrant(models.Model):
     token_digest = models.CharField(max_length=64, unique=True)
     license = models.ForeignKey(License, on_delete=models.PROTECT)
     mac_address = models.CharField(max_length=17)
     activation = models.ForeignKey(LicenseDeviceRecord, null=True, on_delete=models.PROTECT)
     created_at = models.DateTimeField(auto_now_add=True)
-    expires_at = models.DateTimeField()
+    expires_at = models.DateTimeField(null=True)
     revoked_at = models.DateTimeField(null=True)
+    batch = models.ForeignKey(WindowsDeploymentBatch, null=True, on_delete=models.PROTECT)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["batch", "mac_address"], name="windows_batch_one_grant_per_mac"),
+        ]

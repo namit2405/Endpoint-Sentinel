@@ -11,12 +11,12 @@ from django.db import transaction
 from django.utils.timezone import now
 
 from dashboard.agent_telemetry import token_digest
-from dashboard.models import License, WindowsDeploymentGrant
+from dashboard.models import License, WindowsDeploymentBatch, WindowsDeploymentGrant
 from dashboard.services.power import normalize_mac
 
 
 class Command(BaseCommand):
-    help = "Issue a device-bound grant to a private file or revoke an existing grant."
+    help = "Issue or revoke a device-bound grant or a limited enrollment batch."
 
     def add_arguments(self, parser):
         commands = parser.add_subparsers(dest="action", required=True)
@@ -27,43 +27,64 @@ class Command(BaseCommand):
         issue.add_argument("--output", required=True)
         revoke = commands.add_parser("revoke")
         revoke.add_argument("grant_id", type=int)
+        batch = commands.add_parser("issue-batch")
+        batch.add_argument("--license-id", type=int, required=True)
+        batch.add_argument("--devices", type=int, required=True)
+        duration = batch.add_mutually_exclusive_group()
+        duration.add_argument("--hours", type=int, default=24)
+        duration.add_argument("--no-expiry", action="store_true")
+        batch.add_argument("--output", required=True)
+        revoke_batch = commands.add_parser("revoke-batch")
+        revoke_batch.add_argument("grant_id", type=int)
 
     def handle(self, *args, **options):
         company = settings.WINDOWS_STANDALONE_COMPANY_ID
         if not company:
             raise CommandError("Standalone Windows deployment is disabled.")
-        if options["action"] == "revoke":
-            updated = WindowsDeploymentGrant.objects.filter(
+        action = options["action"]
+        is_batch = action in ("issue-batch", "revoke-batch")
+        model = WindowsDeploymentBatch if is_batch else WindowsDeploymentGrant
+        if action in ("revoke", "revoke-batch"):
+            updated = model.objects.filter(
                 pk=options["grant_id"], license__company_id=company, revoked_at__isnull=True,
             ).update(revoked_at=now())
             if not updated:
                 raise CommandError("No active deployment grant matched.")
             return
 
-        try:
-            mac = normalize_mac(options["mac"])
-        except ValueError as exc:
-            raise CommandError("Invalid device MAC address.") from exc
+        if is_batch:
+            if not 1 <= options["devices"] <= 100 or not 1 <= options["hours"] <= 168:
+                raise CommandError("Use 1–100 devices and 1–168 hours, or explicitly request no expiry.")
+            scope = {"device_limit": options["devices"]}
+            expires = None if options["no_expiry"] else now() + timedelta(hours=options["hours"])
+        else:
+            try:
+                mac = normalize_mac(options["mac"])
+            except ValueError as exc:
+                raise CommandError("Invalid device MAC address.") from exc
+            scope = {"mac_address": mac}
+            expires = now() + timedelta(minutes=options["minutes"])
         license_obj = License.objects.filter(
             pk=options["license_id"], company_id=company, company__status="active",
         ).first()
         if not license_obj or not license_obj.is_valid():
             raise CommandError("Use an active license for the configured standalone company.")
-        token = "esw_" + token_urlsafe(32)
-        expires = now() + timedelta(minutes=options["minutes"])
+        if is_batch and not license_obj.can_add_device():
+            raise CommandError("The selected license has no available seats.")
+        token = ("esb_" if is_batch else "esw_") + token_urlsafe(32)
         try:
             fd = os.open(options["output"], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except OSError as exc:
             raise CommandError("Cannot create a new private authorization file.") from exc
         try:
             with transaction.atomic(), os.fdopen(fd, "w", encoding="utf-8") as output:
-                grant = WindowsDeploymentGrant.objects.create(
-                    token_digest=token_digest(token), license=license_obj, mac_address=mac,
-                    expires_at=expires,
+                grant = model.objects.create(
+                    token_digest=token_digest(token), license=license_obj, expires_at=expires, **scope,
                 )
                 json.dump(
-                    {"origin": settings.AGENT_PUBLIC_ORIGIN.rstrip("/"), "mac": mac, "grant": token,
-                     "expires_at": expires.isoformat(), "id": grant.pk},
+                    {"origin": settings.AGENT_PUBLIC_ORIGIN.rstrip("/"), "grant": token,
+                     "expires_at": expires.isoformat() if expires else None, "id": grant.pk,
+                     **({"device_limit": grant.device_limit} if is_batch else {"mac": mac})},
                     output,
                 )
                 output.flush()
@@ -71,4 +92,7 @@ class Command(BaseCommand):
         except Exception:
             os.unlink(options["output"])
             raise
-        self.stdout.write(f"Issued deployment grant {grant.pk} for {mac}.")
+        if is_batch:
+            self.stdout.write(f"Issued deployment batch {grant.pk} for up to {grant.device_limit} devices.")
+        else:
+            self.stdout.write(f"Issued deployment grant {grant.pk} for {mac}.")
