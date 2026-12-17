@@ -34,7 +34,7 @@ jobs:
         env:
           GRANT_MODE: batch
           GRANT_RECIPIENT: ${{ inputs.recipient_public_key }}
-          RELEASE_COMMIT: ${{ github.sha }}
+          RELEASE_COMMIT: eb73f234eab40e2c65cab7fd11ec2aaecd3c5c9b
         with:
           host: ${{ secrets.DEPLOY_HOST }}
           username: ${{ secrets.DEPLOY_USER }}
