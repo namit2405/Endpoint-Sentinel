@@ -53,10 +53,15 @@ jobs:
           remote=''
           printf '%s\n' "$DEPLOY_SSH_KEY" | tr -d '\r' > "$scratch/key"
           ssh-keyscan -T 8 "$DEPLOY_HOST" > "$scratch/scanned" 2>/dev/null
-          while IFS= read -r key; do
-            scan=$(printf '%s\n' "$key" | ssh-keygen -lf - | awk '{print $2}')
-            if [[ "$scan" == "$DEPLOY_HOST_FINGERPRINT" ]]; then printf '%s\n' "$key" >> "$scratch/known"; fi
+          while read -r host kind key _; do
+            [[ "$kind" =~ ^(ssh-|ecdsa-)[A-Za-z0-9@._-]+$ && "$key" =~ ^[A-Za-z0-9+/]+={0,2}$ ]] || continue
+            printf '%s %s\n' "$kind" "$key" > "$scratch/candidate.pub"
+            scan=$(ssh-keygen -lf "$scratch/candidate.pub" | awk '{print $2}') || continue
+            if [[ "$scan" == "$DEPLOY_HOST_FINGERPRINT" ]]; then
+              printf '%s %s %s\n' "$host" "$kind" "$key" >> "$scratch/known"
+            fi
           done < "$scratch/scanned"
+          rm -f -- "$scratch/candidate.pub"
           test -s "$scratch/known"
           opts=(-i "$scratch/key" -o "UserKnownHostsFile=$scratch/known" -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -o BatchMode=yes -o IdentitiesOnly=yes -o ServerAliveInterval=20)
           address="$DEPLOY_USER@$DEPLOY_HOST"
