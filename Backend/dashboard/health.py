@@ -117,7 +117,7 @@ def assess_health(endpoint, at, averages=None):
 
     readings = (values["cpu_percent"], values["memory_percent"], disk)
     for (label, points), value in zip(UTILIZATION_DEDUCTIONS, readings):
-        if 95 <= value <= 100:
+        if value == 100:
             result["deductions"].append({"reason": label, "points": points})
     score = max(0, security - sum(item["points"] for item in result["deductions"]))
     result.update(score=score, status="critical" if score < 50 else "warning" if score < 75 else "healthy")
@@ -178,7 +178,7 @@ def score_from_readings(values, security):
         return None, "incomplete"
     deductions = sum(
         points for (_, points), value in zip(UTILIZATION_DEDUCTIONS, values)
-        if 95 <= value <= 100
+        if value == 100
     )
 
     score = max(0, security - deductions)

@@ -206,7 +206,7 @@ jobs:
               installed=$(sha256sum deploy-app.sh | cut -d ' ' -f1)
               if test "$installed" != "$RUNNER_HASH"; then
                 case "$installed" in
-                  155f7b2cf6e9d84701e537d812e29cfcda2b7b21b66d35456a5b864e04714bb1|90e2d29903ec66641cff53ea9f3dfd9695cb04842a416ca9237ac0902f40585d|b088d5bf0b56404615749c26649ad48576d0fe2af69b1bfffdd99b7313cb1e36|19f24e27a3e9432ced5c9a53d36708b63b23521343d8c79b68d194ed4c7fd501|d710c580e83a05aea2f56e8dc2503d7eb588320e418554e6516fc2a4be4393a5) ;;
+                  155f7b2cf6e9d84701e537d812e29cfcda2b7b21b66d35456a5b864e04714bb1|90e2d29903ec66641cff53ea9f3dfd9695cb04842a416ca9237ac0902f40585d|b088d5bf0b56404615749c26649ad48576d0fe2af69b1bfffdd99b7313cb1e36|19f24e27a3e9432ced5c9a53d36708b63b23521343d8c79b68d194ed4c7fd501|d710c580e83a05aea2f56e8dc2503d7eb588320e418554e6516fc2a4be4393a5|cd16047905b861d4442513601a84d0029feeb2feaaea3f43fd00d1333480c1a4) ;;
                   *) exit 1 ;;
                 esac
                 test -e "deploy-app.sh.retained-$installed" || ln deploy-app.sh "deploy-app.sh.retained-$installed"

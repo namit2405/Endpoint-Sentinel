@@ -47,7 +47,7 @@ case "$1 $2" in
            [[ "${MOCK_POST_UP_DRIFT:-0}" == 1 && -f "$MOCK_DEPLOY_DIR/live-image" && $(cat "$MOCK_DEPLOY_DIR/live-image") == "$MOCK_TARGET" ]]; then
           watchdog='changed$example'
         fi
-        printf '["DB_HOST=endpoint-postgres","DB_NAME=endpoint_sentinel","DB_PORT=5432","DB_USER=endpoint_app","WG_PASSWORD=%s","AUXILIARY_SETTING=preserve","ENDPOINT_SENTINEL_BACKEND_VERSION=previous"]\n' "$watchdog"
+        printf '["DB_HOST=endpoint-postgres","DB_NAME=endpoint_sentinel","DB_PORT=5432","DB_USER=endpoint_app","WG_PASSWORD=%s","AUXILIARY_SETTING=preserve","ENDPOINT_SENTINEL_BACKEND_VERSION=previous","WINDOWS_AGENT_UPDATES_ENABLED=%s"]\n' "$watchdog" "${MOCK_WINDOWS_UPDATES:-false}"
         ;;
       *'{{json .Mounts}}'*) echo 'unchanged database id, mount and network' ;;
       *) exit 91 ;;
@@ -82,7 +82,7 @@ JSON
             if [[ "${MOCK_TARGET_ENV_DRIFT:-0}" == 1 && "$ENDPOINT_IMAGE" == "$MOCK_TARGET" ]]; then
                 auxiliary=wrong
             fi
-            printf '{"DB_HOST":"endpoint-postgres","DB_NAME":"endpoint_sentinel","DB_PORT":"5432","DB_USER":"endpoint_app","WG_PASSWORD":"mock$example${LOOKUP}$$","AUXILIARY_SETTING":"%s","ENDPOINT_SENTINEL_BACKEND_VERSION":"candidate"}\n' "$auxiliary"
+            printf '{"DB_HOST":"endpoint-postgres","DB_NAME":"endpoint_sentinel","DB_PORT":"5432","DB_USER":"endpoint_app","WG_PASSWORD":"mock$example${LOOKUP}$$","AUXILIARY_SETTING":"%s","ENDPOINT_SENTINEL_BACKEND_VERSION":"candidate","WINDOWS_AGENT_UPDATES_ENABLED":"%s"}\n' "$auxiliary" "${MOCK_PROBE_WINDOWS_UPDATES:-${MOCK_WINDOWS_UPDATES:-false}}"
         elif [[ "${!#}" == --help && "${MOCK_NO_ROLLBACK_PROBE:-0}" == 0 ]]; then
             echo 'usage: verify_runtime [--http]'
         fi
@@ -144,6 +144,11 @@ grep -Eq "^$MOCK_PREVIOUS compose .* up -d " "$scratch/calls"
 if MOCK_POST_UP_DRIFT=1 bash "$scratch/runner" deploy "$MOCK_TARGET"; then exit 1; fi
 grep -Eq "^$MOCK_TARGET compose .* up -d " "$scratch/calls"
 grep -Eq "^$MOCK_PREVIOUS compose .* up -d " "$scratch/calls"
+
+MOCK_WINDOWS_UPDATES=true bash "$scratch/runner" deploy "$MOCK_TARGET"
+: > "$scratch/calls"
+if MOCK_WINDOWS_UPDATES=true MOCK_PROBE_WINDOWS_UPDATES=false bash "$scratch/runner" deploy "$MOCK_TARGET"; then exit 1; fi
+if grep -Eq ' up ' "$scratch/calls"; then exit 1; fi
 
 bash "$scratch/runner" rollback "$MOCK_PREVIOUS"
 echo 'Application-only deployment, lock, database exclusion and readiness rollback verified with mocked Docker'

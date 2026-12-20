@@ -115,7 +115,6 @@ valid = (
     and environment.get("DB_USER") == "endpoint_app"
     and str(environment.get("DB_PORT")) == "5432"
     and not any(environment.get(key) for key in ("PGHOSTADDR", "PGSERVICE", "ENDPOINT_SENTINEL_ENV_FILE"))
-    and str(environment.get("WINDOWS_AGENT_UPDATES_ENABLED", "false")).lower() in {"false", "0", "no", "off"}
     and set(app["networks"]) == {"endpoint-network"}
     and network.get("external") is True
     and network["name"] == "deployment_endpoint-network"
@@ -139,7 +138,7 @@ release_environment() {
     python3 -c '
 import hashlib, json, subprocess, sys
 
-mode, original, previous_id, *compose = sys.argv[1:]
+mode, original, previous_id, migration, *compose = sys.argv[1:]
 protected_prefixes = ("DB_", "B2_", "FILEBASE_", "WG_", "WINDOWS_", "AWS_")
 protected_keys = {
     "SECRET_KEY", "HEARTBEAT_API_KEY", "AGENT_PUBLIC_ORIGIN", "REPORT_STORAGE",
@@ -173,8 +172,8 @@ if mode == "probe":
 else:
     environment = docker_environment(["inspect"], "endpoint-sentinel")
 
-if str(environment.get("WINDOWS_AGENT_UPDATES_ENABLED", "false")).lower() not in {"false", "0", "no", "off"}:
-    sys.exit("Automatic Windows updates must remain disabled.")
+if migration and str(environment.get("WINDOWS_AGENT_UPDATES_ENABLED", "false")).lower() not in {"false", "0", "no", "off"}:
+    sys.exit("Windows updates must remain disabled during schema migrations.")
 
 if mode == "snapshot":
     # Compose provides the keys only. Values are taken from the running
@@ -189,7 +188,7 @@ else:
     keys, expected = json.loads(original)
     if fingerprint(environment, set(keys)) != expected:
         sys.exit("Effective production settings differ from the original running container.")
-' "$1" "${2:-}" "$current_id" "${compose[@]}"
+' "$1" "${2:-}" "$current_id" "$migration_release" "${compose[@]}"
 }
 expected_environment=$(release_environment snapshot)
 release_environment probe "$expected_environment"

@@ -129,14 +129,14 @@ class AgentTelemetryTests(TestCase):
 
     def test_health_requires_all_four_aspects_and_flags_disabled_security(self):
         self.assertEqual(calculate_health_score(0, 0, 0, True, True), (100, "healthy"))
-        self.assertEqual(calculate_health_score(94.99, 94.99, 94.99, True, True), (100, "healthy"))
-        self.assertEqual(calculate_health_score(95, 0, 0, True, True), (70, "warning"))
-        self.assertEqual(calculate_health_score(0, 95, 0, True, True), (70, "warning"))
-        self.assertEqual(calculate_health_score(0, 0, 95, True, True), (75, "healthy"))
+        self.assertEqual(calculate_health_score(99.99, 99.99, 99.99, True, True), (100, "healthy"))
+        self.assertEqual(calculate_health_score(100, 0, 0, True, True), (70, "warning"))
+        self.assertEqual(calculate_health_score(0, 100, 0, True, True), (70, "warning"))
+        self.assertEqual(calculate_health_score(0, 0, 100, True, True), (75, "healthy"))
         self.assertEqual(calculate_health_score(0, 0, 0, False, True), (50, "warning"))
         self.assertEqual(calculate_health_score(0, 0, 0, False, False), (0, "critical"))
-        self.assertEqual(calculate_health_score(95, 95, 95, True, True), (15, "critical"))
-        self.assertEqual(calculate_health_score(95, 95, None, True, True), (None, "incomplete"))
+        self.assertEqual(calculate_health_score(100, 100, 100, True, True), (15, "critical"))
+        self.assertEqual(calculate_health_score(100, 100, None, True, True), (None, "incomplete"))
 
     def test_reads_and_browser_commands_require_endpoint_scope(self):
         user = get_user_model().objects.create_user(username="unauthorized")
@@ -247,8 +247,12 @@ class WindowsEnrollmentTests(TestCase):
         self.assertEqual(result["deductions"], [])
 
         self.endpoint.os = "Windows"
-        self.endpoint.disk_details = [{"drive": "D:", "percent": 95}]
+        self.endpoint.disk_details = [{"drive": "D:", "percent": 99.9}]
         self.endpoint.telemetry_observed_at["disk_details"] = stamp.isoformat()
+        result = assess_health(self.endpoint, stamp, {"cpu": 99.9, "ram": 99.9})
+        self.assertEqual((result["score"], result["deductions"]), (100, []))
+
+        self.endpoint.disk_details = [{"drive": "D:", "percent": 100}]
         result = assess_health(self.endpoint, stamp, {"cpu": 67, "ram": 50})
         self.assertEqual((result["score"], result["disk_drive"], result["caps"]), (75, "D:", []))
         self.assertEqual(result["deductions"], [{"reason": "Disk usage", "points": 25}])
@@ -257,7 +261,7 @@ class WindowsEnrollmentTests(TestCase):
         result = assess_health(self.endpoint, stamp, {"cpu": 67, "ram": 50})
         self.assertEqual((result["score"], result["status"], result["security_score"]), (25, "critical", 50))
         self.endpoint.firewall_active = True
-        result = assess_health(self.endpoint, stamp, {"cpu": 95, "ram": 100})
+        result = assess_health(self.endpoint, stamp, {"cpu": 100, "ram": 100})
         self.assertEqual((result["score"], [item["points"] for item in result["deductions"]]), (15, [30, 30, 25]))
 
         self.endpoint.telemetry_observed_at["antivirus_active"] = (stamp - timedelta(minutes=3)).isoformat()
