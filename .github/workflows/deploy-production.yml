@@ -53,6 +53,9 @@ concurrency:
 
 jobs:
   application:
+    permissions:
+      contents: read
+      packages: read
     if: >-
       github.repository == 'namit2405/Endpoint-Sentinel' && github.ref == 'refs/heads/main' && (
         (github.event_name == 'workflow_dispatch' && inputs.authorization == 'APPROVE APPLICATION ONLY' &&
@@ -106,8 +109,8 @@ jobs:
           RELEASE_IMAGE: ${{ inputs.image }}
           RELEASE_OPERATION: ${{ inputs.operation }}
           RELEASE_ROLLBACK: ${{ inputs.rollback_image }}
-          REGISTRY_USER: ${{ secrets.GHCR_USERNAME }}
-          REGISTRY_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_READ_TOKEN: ${{ github.token }}
         with:
           host: ${{ secrets.DEPLOY_HOST }}
           username: ${{ secrets.DEPLOY_USER }}
