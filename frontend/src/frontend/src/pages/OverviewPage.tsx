@@ -10,8 +10,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
+import { apiClient } from "@/lib/api-client";
 import {
-  getDashboardSummary,
   getHealthTrend,
   getOSDistribution,
   getQuickAlerts,
@@ -37,11 +37,12 @@ import {
   CheckCircle2,
   Monitor,
   Server,
+  Shield,
   ShieldAlert,
   ShieldCheck,
   WifiOff,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Bar,
   BarChart,
@@ -82,9 +83,10 @@ function KpiCard({
   ocid,
   statusFilter,
   healthFilter,
+  destination = "/live",
 }: {
   label: string;
-  value: number;
+  value: number | string;
   icon: React.ReactNode;
   iconClass: string;
   valueClass: string;
@@ -92,23 +94,26 @@ function KpiCard({
   ocid: string;
   statusFilter?: "all" | ConnectionStatus;
   healthFilter?: HealthFilter;
+  destination?: "/live" | "/watchguard";
 }) {
+  const link = destination === "/watchguard"
+    ? { to: destination }
+    : { to: destination, search: { status: statusFilter, health: healthFilter } };
   return (
     <Link
-      to="/live"
-      search={{ status: statusFilter, health: healthFilter }}
+      {...link}
       aria-label={`${label}: ${value}. ${hint}`}
       className="block rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
     >
       <Card
         data-ocid={ocid}
-        className="gap-3 py-5 transition-colors hover:bg-accent/40"
+        className="h-full gap-3 py-5 transition-colors hover:bg-accent/40"
       >
         <CardContent className="flex items-start justify-between gap-3 px-5">
           <div className="min-w-0">
             <p className="text-sm font-medium text-muted-foreground">{label}</p>
             <p
-              className={`mt-1 font-display text-3xl font-bold tracking-tight ${valueClass}`}
+              className={`mt-1 font-display font-bold tracking-tight ${typeof value === "number" ? "text-3xl" : "text-xl"} ${valueClass}`}
             >
               {value}
             </p>
@@ -175,6 +180,22 @@ export default function OverviewPage() {
   const { endpoints, summary, isRefreshing, lastRefreshed, hasLoaded, error, retry } =
     useEndpoints();
   const [selectedAlert, setSelectedAlert] = useState<QuickAlert | null>(null);
+  const [watchGuardTotal, setWatchGuardTotal] = useState<number | null>();
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void apiClient.getWatchGuardEndpointCount(controller.signal).then(
+      ({ total, error }) => {
+        if (!controller.signal.aborted) {
+          setWatchGuardTotal(!error && Number.isSafeInteger(total) && total >= 0 ? total : null);
+        }
+      },
+      () => {
+        if (!controller.signal.aborted) setWatchGuardTotal(null);
+      },
+    );
+    return () => controller.abort();
+  }, []);
 
   const healthTrend = useMemo(() => getHealthTrend(endpoints), [endpoints]);
   const osDistribution = useMemo(
@@ -287,7 +308,7 @@ export default function OverviewPage() {
 
       {/* System health KPI row */}
       <section aria-label="System health summary">
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {loading
             ? ["risk-1", "risk-2"].map((k) => <KpiSkeleton key={k} />)
             : healthKpis.map((kpi) => {
@@ -307,6 +328,20 @@ export default function OverviewPage() {
                   />
                 );
               })}
+          {watchGuardTotal === undefined ? (
+            <KpiSkeleton />
+          ) : (
+            <KpiCard
+              label="Total WatchGuard Endpoints"
+              value={watchGuardTotal ?? "Unavailable"}
+              icon={<Shield className="size-5" />}
+              iconClass="bg-primary/10 text-primary"
+              valueClass={watchGuardTotal === null ? "text-muted-foreground" : "text-primary"}
+              hint={watchGuardTotal === null ? "View WatchGuard devices" : "Managed by WatchGuard Cloud"}
+              ocid="overview.risk.watchguard"
+              destination="/watchguard"
+            />
+          )}
         </div>
         {!loading && (
           <div className="mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-1 px-1 text-sm">

@@ -381,6 +381,10 @@ class APIClient {
   }
 
   // ── WatchGuard Cloud ────────────────────────────────────────────────
+  getWatchGuardEndpointCount(signal?: AbortSignal): Promise<Pick<WatchGuardDevicesResponse, "total" | "error">> {
+    return this.request("/api/watchguard/devices/?summary=1", { signal });
+  }
+
   getWatchGuardDevices(showPageLoader = false, signal?: AbortSignal): Promise<WatchGuardDevicesResponse> {
     return this.request("/api/watchguard/devices/", { signal }, showPageLoader);
   }

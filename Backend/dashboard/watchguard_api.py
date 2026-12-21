@@ -142,6 +142,7 @@ def watchguard_devices(request: Request) -> Response:
 
     Returns the list of endpoint devices registered in WatchGuard Cloud.
     Requires a valid DRF Token in the Authorization header.
+    With ?summary=1, returns only the account's total device count.
 
     Responses:
       200  {"devices": [...], "total": N, "timestamp": "..."}
@@ -170,9 +171,11 @@ def watchguard_devices(request: Request) -> Response:
             status=502,
         )
 
+    summary = request.query_params.get("summary") == "1"
+    query = "$top=1&$count=true" if summary else "pageSize=200"
     url = (
         f"{api_base}/rest/endpoint-security/management/api/v1"
-        f"/accounts/{account_id}/devices?pageSize=200"
+        f"/accounts/{account_id}/devices?{query}"
     )
 
     req = urllib.request.Request(
@@ -197,6 +200,12 @@ def watchguard_devices(request: Request) -> Response:
             {"error": f"WatchGuard request failed: {exc}"},
             status=502,
         )
+
+    if summary:
+        total = data.get("total_items") if isinstance(data, dict) else None
+        if type(total) is not int or total < 0:
+            return Response({"error": "WatchGuard device count unavailable"}, status=502)
+        return Response({"total": total})
 
     # WatchGuard may return the list under various top-level keys.
     raw_devices = (

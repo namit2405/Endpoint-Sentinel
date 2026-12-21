@@ -1,8 +1,27 @@
+import { apiClient } from "@/lib/api-client";
 import { renderApp } from "@/test/renderApp";
 import { screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 describe("Overview page", () => {
+  it.each([
+    [{ total: 243 }, "243"],
+    [{ total: 0 }, "0"],
+    [{ total: 0, error: "WatchGuard not configured" }, "Unavailable"],
+  ])("shows the WatchGuard count alongside the health KPIs ($total)", async (response, value) => {
+    const request = vi.spyOn(apiClient, "getWatchGuardEndpointCount").mockResolvedValue(response);
+    try {
+      renderApp();
+      const risk = await screen.findByRole("region", { name: "System health summary" });
+      const card = await within(risk).findByRole("link", {
+        name: new RegExp(`^Total WatchGuard Endpoints: ${value}\\.`),
+      });
+      expect(card).toHaveAttribute("href", "/watchguard");
+    } finally {
+      request.mockRestore();
+    }
+  });
+
   it("renders connection KPI cards driven by seeded endpoint data", async () => {
     renderApp();
 
