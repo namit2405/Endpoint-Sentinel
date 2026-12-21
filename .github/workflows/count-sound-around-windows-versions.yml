@@ -1,0 +1,77 @@
+name: Count Sound Around Windows agent versions
+on:
+  workflow_dispatch:
+    inputs:
+      authorization:
+        description: Enter READ SOUND AROUND VERSION COUNTS ONLY
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: endpoint-sentinel-production
+  cancel-in-progress: false
+
+jobs:
+  inventory:
+    if: >-
+      github.repository == 'namit2405/Endpoint-Sentinel' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && inputs.authorization == 'READ SOUND AROUND VERSION COUNTS ONLY'
+    environment: production
+    runs-on: ubuntu-latest
+    steps:
+      - name: Count active enrolled Windows devices by their last reported agent version
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          fingerprint: ${{ secrets.DEPLOY_HOST_FINGERPRINT || vars.DEPLOY_HOST_FINGERPRINT }}
+          command_timeout: 3m
+          script: |
+            set -euo pipefail
+            [[ "$(hostname -s | tr '[:upper:]' '[:lower:]')" == sa-webserver01 ]]
+            docker exec -i endpoint-sentinel python -u manage.py shell <<'PY'
+            import json
+            import re
+
+            from django.conf import settings
+            from django.db import connection
+            from django.db.models import Q
+            from django.utils import timezone
+
+            from dashboard.models import Company, EndpointDevice
+            from dashboard.presence import presence_at
+
+            if (
+                not settings.ENDPOINT_SENTINEL_PRODUCTION
+                or settings.DATABASES["default"]["NAME"] != "endpoint_sentinel"
+                or settings.AGENT_PUBLIC_ORIGIN.rstrip("/") != "https://47.21.197.149"
+                or settings.WINDOWS_STANDALONE_COMPANY_ID != 4
+            ):
+                raise SystemExit("Unexpected production configuration.")
+            with connection.cursor() as cursor:
+                cursor.execute("SET default_transaction_read_only = on")
+            company = Company.objects.get(pk=4, name__iexact="Sound Around", status="active")
+            devices = (
+                EndpointDevice.objects.filter(company=company, is_active=True)
+                .filter(Q(os__icontains="windows") | Q(status__os__icontains="windows"))
+                .values("hostname", "status__agent_version", "status__last_seen")
+                .order_by("hostname")
+            )
+            now = timezone.now()
+            rows = []
+            for device in devices:
+                reported = device["status__agent_version"] or ""
+                version = reported if re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,2}", reported) else None
+                name = device["hostname"]
+                hostname = name if re.fullmatch(r"[A-Za-z0-9._-]{1,100}", name) else "(hostname omitted)"
+                rows.append({
+                    "hostname": hostname,
+                    "version": version,
+                    "presence": presence_at(device["status__last_seen"], now),
+                })
+            print("SOUND_AROUND_VERSION_COUNTS=" + json.dumps({"as_of": now.isoformat(), "endpoints": rows}))
+            PY
