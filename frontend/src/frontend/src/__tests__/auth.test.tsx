@@ -26,6 +26,34 @@ async function loginAs(account: "company" | "individual") {
 }
 
 describe("Django sign-in and account selection", () => {
+  it("requires the emailed code before storing a dashboard session", async () => {
+    clearStoredAuth();
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, options?: RequestInit) => {
+      if (String(input).endsWith("/auth/login/")) {
+        return new Response(JSON.stringify({ verification_required: true, challenge_id: "test-challenge" }), { status: 202 });
+      }
+      if (String(input).endsWith("/auth/verify-login/")) {
+        expect(JSON.parse(String(options?.body))).toEqual({ code: "000143", challenge_id: "test-challenge" });
+        return new Response(JSON.stringify({
+          token: "isolated-fixture-token", user_id: 1, username: "lab-user", account_type: "company",
+        }));
+      }
+      return labFetch(input, options);
+    });
+    const { user } = renderApp();
+    await screen.findByRole("heading", signInTitle);
+    await user.click(screen.getByRole("button", { name: /Company Account/ }));
+    await user.type(screen.getByLabelText("Username"), "lab-user");
+    await user.type(screen.getByLabelText("Password"), "fixture-password");
+    await user.click(screen.getByRole("button", { name: "Sign In" }));
+    const codeInput = await screen.findByLabelText("Verification code");
+    expect(getStoredToken()).toBeNull();
+    await user.type(codeInput, "000143");
+    await user.click(screen.getByRole("button", { name: "Verify and sign in" }));
+    expect(await screen.findByRole("heading", overviewTitle)).toBeInTheDocument();
+    expect(getStoredToken()).toBe("isolated-fixture-token");
+  });
+
   it("shows both account options to an unauthenticated visitor", async () => {
     clearStoredAuth();
     render(<App />);

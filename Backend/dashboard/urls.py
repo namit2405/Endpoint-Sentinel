@@ -44,6 +44,7 @@ app_name = "dashboard"
 urlpatterns = [
     # ── Authentication APIs ────────────────────────────────────────────────
     path("api/auth/login/",    auth_api.login,      name="api_auth_login"),
+    path("api/auth/verify-login/", auth_api.verify_login, name="api_auth_verify_login"),
     path("api/auth/logout/",   auth_api.logout,     name="api_auth_logout"),
     path("api/auth/user/",     auth_api.get_user,   name="api_auth_user"),
 

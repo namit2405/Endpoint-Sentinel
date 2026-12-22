@@ -32,6 +32,7 @@ function useAuthState() {
   const [isLoginError, setIsLoginError] = useState(false);
   const [loginError, setLoginError] = useState<Error | null>(null);
   const [sessionRejected, setSessionRejected] = useState(false);
+  const [challenge, setChallenge] = useState<{ id: string; accountType: AccountType } | null>(null);
 
   useEffect(() => {
     const syncSession = () => {
@@ -58,26 +59,31 @@ function useAuthState() {
     };
   }, []);
 
-  const login = useCallback(async (username: string, password: string, accountTypeParam?: AccountType) => {
+  const submitSignIn = useCallback(async (
+    endpoint: "login" | "verify-login",
+    body: Record<string, string>,
+    typeToUse: AccountType,
+  ) => {
     setIsLoggingIn(true);
     setIsLoginError(false);
     setLoginError(null);
 
     try {
-      // Use the passed accountType parameter instead of state
-      const typeToUse = accountTypeParam || accountType || "individual";
-      
-      const response = await fetch(`${API_BASE_URL}/api/auth/login/`, {
+      const response = await fetch(`${API_BASE_URL}/api/auth/${endpoint}/`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ username, password, account_type: typeToUse }),
+        body: JSON.stringify(body),
       });
 
       const data = await response.json();
       if (!response.ok) {
         throw new Error(data.error || "Invalid credentials");
+      }
+      if (endpoint === "login" && data.verification_required === true && typeof data.challenge_id === "string") {
+        setChallenge({ id: data.challenge_id, accountType: typeToUse });
+        return;
       }
 
       const resolvedAccountType = data.account_type || typeToUse;
@@ -100,6 +106,7 @@ function useAuthState() {
         throw new Error("Allow browser storage to sign in.");
       }
       setSessionRejected(false);
+      setChallenge(null);
       setAccountTypeState(resolvedAccountType);
       setUserState(authUser);
       setTokenState(data.token);
@@ -109,7 +116,22 @@ function useAuthState() {
     } finally {
       setIsLoggingIn(false);
     }
-  }, [accountType]);
+  }, []);
+
+  const login = useCallback((username: string, password: string, accountTypeParam?: AccountType) => {
+    const type = accountTypeParam || accountType || "individual";
+    return submitSignIn("login", { username, password, account_type: type }, type);
+  }, [accountType, submitSignIn]);
+
+  const verifyLogin = useCallback((code: string) => {
+    if (challenge) return submitSignIn("verify-login", { code, challenge_id: challenge.id }, challenge.accountType);
+  }, [challenge, submitSignIn]);
+
+  const restartLogin = useCallback(() => {
+    setChallenge(null);
+    setLoginError(null);
+    setIsLoginError(false);
+  }, []);
 
   const logout = useCallback(() => {
     if (token) {
@@ -125,6 +147,7 @@ function useAuthState() {
     setUserState(null);
     setTokenState(null);
     setAccountTypeState(null);
+    setChallenge(null);
   }, [token]);
 
   const setAccountType = useCallback((type: AccountType) => {
@@ -141,6 +164,9 @@ function useAuthState() {
     isLoginError,
     loginError,
     sessionRejected,
+    challenge,
+    verifyLogin,
+    restartLogin,
     login,
     logout,
     accountType,

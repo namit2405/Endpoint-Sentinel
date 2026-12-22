@@ -44,6 +44,9 @@ export default function SignInPage() {
     loginError,
     sessionRejected,
     login,
+    challenge,
+    verifyLogin,
+    restartLogin,
     accountType,
     setAccountType,
   } = useAuth();
@@ -53,10 +56,12 @@ export default function SignInPage() {
   );
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
 
   const handleLogin = () => {
     setAccountType(selected);
-    login(username, password, selected);
+    void login(username, password, selected);
+    setPassword("");
   };
 
   if (isAuthenticated) {
@@ -190,12 +195,45 @@ export default function SignInPage() {
 
           <div className="rounded-2xl border border-border bg-card p-8 shadow-auth md:p-10">
             <h2 className="font-display text-2xl font-bold tracking-tight text-foreground">
-              Sign in to VP-INFRA
+              {challenge ? "Enter verification code" : "Sign in to VP-INFRA"}
             </h2>
             <p className="mt-2 text-sm text-muted-foreground">
-              Choose your account type and enter your credentials.
+              {challenge
+                ? "Enter the six-digit code sent to the helpdesk mailbox. It expires in five minutes."
+                : "Choose your account type and enter your credentials."}
             </p>
 
+            {challenge ? (
+              <form className="mt-6 space-y-4" onSubmit={(event) => {
+                event.preventDefault();
+                if (!isLoggingIn && /^[0-9]{6}$/.test(code)) void verifyLogin(code);
+              }}>
+                <div>
+                  <label htmlFor="signin-code" className="mb-1.5 block text-sm font-medium text-foreground">
+                    Verification code
+                  </label>
+                  <Input
+                    id="signin-code"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    value={code}
+                    onChange={(event) => setCode(event.target.value.replace(/[^0-9]/g, ""))}
+                    disabled={isLoggingIn}
+                  />
+                </div>
+                <Button type="submit" size="lg" className="w-full" disabled={isLoggingIn || code.length !== 6}>
+                  {isLoggingIn ? "Verifying…" : "Verify and sign in"}
+                </Button>
+                <Button type="button" variant="ghost" className="w-full" disabled={isLoggingIn} onClick={() => {
+                  setCode("");
+                  restartLogin();
+                }}>
+                  Back to sign in
+                </Button>
+              </form>
+            ) : (
+            <>
             <div className="mt-6 grid gap-4">
               {ACCOUNT_OPTIONS.map((option, index) => {
                 const Icon = option.icon;
@@ -309,6 +347,8 @@ export default function SignInPage() {
               )}
               {isLoggingIn ? "Signing in…" : "Sign In"}
             </Button>
+            </>
+            )}
 
             {sessionRejected && !isLoginError && (
               <p role="alert" className="text-sm text-destructive">
@@ -321,9 +361,11 @@ export default function SignInPage() {
               </div>
             )}
 
-            <p className="mt-4 text-center text-xs leading-relaxed text-muted-foreground">
-              Use your Django dashboard credentials to sign in.
-            </p>
+            {!challenge && (
+              <p className="mt-4 text-center text-xs leading-relaxed text-muted-foreground">
+                Use your Django dashboard credentials to sign in.
+              </p>
+            )}
           </div>
 
           <p className="mt-6 text-center text-xs text-muted-foreground">
