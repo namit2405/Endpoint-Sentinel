@@ -130,6 +130,10 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 DASHBOARD_EMAIL_CODE_ENABLED = config('DASHBOARD_EMAIL_CODE_ENABLED', default=False, cast=bool)
 DASHBOARD_EMAIL_CODE_RECIPIENT = config('DASHBOARD_EMAIL_CODE_RECIPIENT', default='helpdesk@pyleusa.com')
+DASHBOARD_MAIL_TRANSPORT = config('DASHBOARD_MAIL_TRANSPORT', default='smtp')
+DASHBOARD_SMTP_TENANT_ID = config('DASHBOARD_SMTP_TENANT_ID', default='')
+DASHBOARD_SMTP_CLIENT_ID = config('DASHBOARD_SMTP_CLIENT_ID', default='')
+DASHBOARD_SMTP_CLIENT_SECRET = config('DASHBOARD_SMTP_CLIENT_SECRET', default='')
 EMAIL_HOST = config('EMAIL_HOST', default='localhost')
 EMAIL_PORT = config('EMAIL_PORT', default=587, cast=int)
 EMAIL_HOST_USER = config('EMAIL_HOST_USER', default='')

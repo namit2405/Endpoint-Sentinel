@@ -19,7 +19,7 @@ from django.conf import settings
 from django.contrib.auth import authenticate, get_user_model
 from django.contrib.sessions.models import Session
 from django.core import signing
-from django.core.mail import send_mail
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.http import JsonResponse
 from django.utils import timezone
@@ -32,6 +32,8 @@ from rest_framework.decorators import api_view, authentication_classes, permissi
 from rest_framework.authentication import TokenAuthentication
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
+
+from .dashboard_mail import send_dashboard_email
 
 CODE_LIFETIME = timedelta(minutes=5)
 CODE_RESEND_INTERVAL = timedelta(seconds=60)
@@ -140,15 +142,13 @@ def _issue_email_code(user, account_type):
         })
 
     try:
-        delivered = send_mail(
+        delivered = send_dashboard_email(
             "VP-INFRA dashboard sign-in code",
             f"A dashboard sign-in was requested for {user.get_username()}.\n\n"
             f"Verification code: {code}\n\n"
             "The code expires in five minutes. Use it only for a sign-in you initiated.",
-            settings.DEFAULT_FROM_EMAIL,
-            [recipient],
         )
-    except (OSError, SMTPException, ValueError):
+    except (OSError, SMTPException, ValidationError, ValueError):
         delivered = 0
     if delivered != 1:
         with transaction.atomic():

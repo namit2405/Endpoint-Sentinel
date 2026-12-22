@@ -82,7 +82,7 @@ class DashboardLoginChallengeTests(TestCase):
         self.assertFalse(Token.objects.exists())
 
     def test_mail_failure_does_not_issue_a_dashboard_session(self):
-        with patch("dashboard.auth_api.send_mail", side_effect=OSError):
+        with patch("dashboard.auth_api.send_dashboard_email", side_effect=OSError):
             self.assertEqual(self.login().status_code, 503)
         self.assertEqual(Session.objects.get().get_decoded()["code_digest"], "")
         self.assertFalse(Token.objects.exists())
