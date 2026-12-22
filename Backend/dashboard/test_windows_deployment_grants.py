@@ -6,10 +6,11 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from django.core.management import call_command
-from django.test import TestCase, override_settings
+from django.core.management.base import CommandError
+from django.test import RequestFactory, TestCase, override_settings
 from django.utils.timezone import now
 
-from .agent_telemetry import token_digest
+from .agent_telemetry import device_authorized, token_digest
 from .models import Company, EndpointDevice, License, LicenseDeviceRecord, WindowsDeploymentBatch, WindowsDeploymentGrant
 from .windows_package import windows_bootstrap_enabled, windows_package_enabled
 
@@ -48,6 +49,13 @@ class WindowsDeploymentGrantTests(TestCase):
             content_type="application/json",
             HTTP_AUTHORIZATION="Bearer " + (authorization or self.grant),
         )
+
+    def approve(self, batch, mac=None):
+        call_command(
+            "windows_deployment_grant", "approve-device", "--batch-id", str(batch.pk),
+            "--mac", mac or self.mac, stdout=StringIO(),
+        )
+        return batch.windowsdeploymentgrant_set.get(mac_address=mac or self.mac)
 
     def test_allocates_one_seat_and_retries_with_same_device_credential(self):
         self.assertEqual(self.enroll().status_code, 200)
@@ -92,10 +100,24 @@ class WindowsDeploymentGrantTests(TestCase):
         batch = WindowsDeploymentBatch.objects.create(
             license=self.license, device_limit=2, token_digest=token_digest(authorization),
         )
+        self.assertEqual(self.enroll(authorization).status_code, 401)
+        self.assertFalse(LicenseDeviceRecord.objects.exists())
+        approval = self.approve(batch)
+        self.approve(batch, "02:13:14:15:16:18")
+        self.approve(batch, "02:13:14:15:16:19")
+        self.assertFalse(LicenseDeviceRecord.objects.exists())
 
         self.assertEqual(self.enroll(authorization).status_code, 200)
+        approval.refresh_from_db()
+        device = EndpointDevice.objects.get(mac_address=self.mac)
+        identity = (device.pk, device.agent_token_digest, approval.activation_id)
+        approval.expires_at = now() - timedelta(minutes=1)
+        approval.save(update_fields=["expires_at"])
         self.assertEqual(self.enroll(authorization).status_code, 200)
         self.assertEqual(self.enroll(authorization, device_token="c" * 43).status_code, 409)
+        device.refresh_from_db()
+        approval.refresh_from_db()
+        self.assertEqual((device.pk, device.agent_token_digest, approval.activation_id), identity)
         self.assertEqual(self.enroll(
             authorization, hostname="SECOND-LAB-PC", mac_address="02:13:14:15:16:18", device_token="e" * 43,
         ).status_code, 200)
@@ -105,6 +127,29 @@ class WindowsDeploymentGrantTests(TestCase):
         self.assertEqual(batch.windowsdeploymentgrant_set.filter(activation__isnull=False).count(), 2)
         self.assertEqual(LicenseDeviceRecord.objects.count(), 2)
         self.assertTrue(windows_bootstrap_enabled(EndpointDevice.objects.get(mac_address=self.mac)))
+
+    def test_expired_and_revoked_approvals_do_not_consume_seats(self):
+        authorization = "esb_" + "d" * 43
+        batch = WindowsDeploymentBatch.objects.create(
+            license=self.license, device_limit=1, token_digest=token_digest(authorization),
+        )
+        approval = self.approve(batch)
+        approval.expires_at = now() - timedelta(minutes=1)
+        approval.save(update_fields=["expires_at"])
+        self.assertEqual(self.enroll(authorization).status_code, 401)
+        self.approve(batch)
+        call_command("windows_deployment_grant", "revoke", str(approval.pk))
+        self.assertEqual(self.enroll(authorization).status_code, 401)
+        self.assertFalse(LicenseDeviceRecord.objects.exists())
+        self.approve(batch)
+        self.assertEqual(self.enroll(authorization).status_code, 200)
+        with self.assertRaisesMessage(CommandError, "already used the batch"):
+            self.approve(batch)
+        call_command("windows_deployment_grant", "revoke-batch", str(batch.pk))
+        device = EndpointDevice.objects.get(mac_address=self.mac)
+        request = RequestFactory().post("/api/agent/health-monitoring/", HTTP_AUTHORIZATION=f"Bearer {self.token}")
+        self.assertTrue(device_authorized(request, device, device_only=True))
+        self.assertEqual(LicenseDeviceRecord.objects.count(), 1)
 
     def test_an_expired_or_revoked_batch_cannot_enroll(self):
         authorization = "esb_" + "d" * 43

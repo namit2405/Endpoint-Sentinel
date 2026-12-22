@@ -1,4 +1,4 @@
-"""Issue or revoke a one-device Windows deployment authorization."""
+"""Manage Windows deployment grants and approvals for reusable installers."""
 
 import json
 import os
@@ -36,12 +36,54 @@ class Command(BaseCommand):
         batch.add_argument("--output", required=True)
         revoke_batch = commands.add_parser("revoke-batch")
         revoke_batch.add_argument("grant_id", type=int)
+        approve = commands.add_parser("approve-device", help="Allow one new device to use an existing batch.")
+        approve.add_argument("--batch-id", type=int, required=True)
+        approve.add_argument("--mac", required=True)
+        approve.add_argument("--minutes", type=int, default=30, choices=range(5, 61))
+
+    def approve_device(self, company, options):
+        try:
+            mac = normalize_mac(options["mac"])
+        except ValueError as exc:
+            raise CommandError("Invalid device MAC address.") from exc
+
+        with transaction.atomic():
+            batch = WindowsDeploymentBatch.objects.select_for_update(of=("self",)).select_related("license").filter(
+                pk=options["batch_id"], license__company_id=company, license__company__status="active",
+                revoked_at__isnull=True,
+            ).first()
+            at = now()
+            if not batch or (batch.expires_at and batch.expires_at <= at) or not batch.license.is_valid():
+                raise CommandError("Use an active batch for the configured company.")
+
+            approval = WindowsDeploymentGrant.objects.select_for_update().filter(batch=batch, mac_address=mac).first()
+            if approval and approval.activation_id:
+                raise CommandError("This device already used the batch. Its enrollment was left intact.")
+
+            expires = at + timedelta(minutes=options["minutes"])
+            if batch.expires_at:
+                expires = min(expires, batch.expires_at)
+            if approval is None:
+                # Batch requests look up this record by MAC. It has no standalone bearer token.
+                approval = WindowsDeploymentGrant.objects.create(
+                    batch=batch, license=batch.license, mac_address=mac,
+                    expires_at=expires, token_digest=token_digest(token_urlsafe(32)),
+                )
+            else:
+                approval.expires_at = expires
+                approval.revoked_at = None
+                approval.save(update_fields=["expires_at", "revoked_at"])
+
+        self.stdout.write(f"Approved {mac} on batch {batch.pk} through {expires.isoformat()} (approval {approval.pk}).")
 
     def handle(self, *args, **options):
         company = settings.WINDOWS_STANDALONE_COMPANY_ID
         if not company:
             raise CommandError("Standalone Windows deployment is disabled.")
         action = options["action"]
+        if action == "approve-device":
+            self.approve_device(company, options)
+            return
         is_batch = action in ("issue-batch", "revoke-batch")
         model = WindowsDeploymentBatch if is_batch else WindowsDeploymentGrant
         if action in ("revoke", "revoke-batch"):
