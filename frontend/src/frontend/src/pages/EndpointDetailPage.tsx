@@ -86,35 +86,42 @@ interface ControlDef {
   label: string;
   description: string;
   applicableOs?: OS[];
+  live?: boolean;
+  informational?: boolean;
 }
 
 const CONTROL_DEFS: ControlDef[] = [
   {
     key: "firewall",
+    live: true,
     label: "Firewall",
     description: "Host firewall active",
     applicableOs: ["Windows", "Linux", "macOS"],
   },
   {
     key: "encryption",
+    informational: true,
     label: "Encryption",
     description: "Disk encryption enabled",
     applicableOs: ["Windows", "Linux", "macOS"],
   },
   {
     key: "antivirus",
+    live: true,
     label: "Antivirus",
     description: "Endpoint protection running",
     applicableOs: ["Windows", "Linux", "macOS"],
   },
   {
     key: "secureBoot",
+    informational: true,
     label: "Secure Boot",
     description: "UEFI secure boot enforced",
     applicableOs: ["Windows", "Linux", "macOS"],
   },
   {
     key: "tpm",
+    informational: true,
     label: "TPM",
     description: "Trusted platform module present",
     applicableOs: ["Windows", "Linux", "macOS"],
@@ -246,6 +253,7 @@ function ControlToggle({
   applicable,
   enabledLabel = "Enabled",
   disabledLabel = "Disabled",
+  informational = false,
 }: {
   label: string;
   description: string;
@@ -253,6 +261,7 @@ function ControlToggle({
   applicable: boolean;
   enabledLabel?: string;
   disabledLabel?: string;
+  informational?: boolean;
 }) {
   const isNotApplicable = !applicable;
   const isUnknown = enabled === null && !isNotApplicable;
@@ -266,7 +275,7 @@ function ControlToggle({
         : disabledLabel;
   const statusClass = isEnabled
     ? "bg-success/15 text-success"
-    : isUnknown || isNotApplicable
+    : isUnknown || isNotApplicable || informational
       ? "bg-muted text-muted-foreground"
       : "bg-destructive/15 text-destructive";
 
@@ -415,6 +424,9 @@ export default function EndpointDetailPage() {
 
   const { audit } = endpoint;
   const windowsSecurity = endpoint.health_breakdown?.security_coverage?.checks;
+  const applicableControls = CONTROL_DEFS.filter((control) => !control.applicableOs || control.applicableOs.includes(endpoint.os));
+  const liveControls = applicableControls.filter((control) => control.live);
+  const auditControls = applicableControls.filter((control) => !control.live);
   const offline = connectionStatus(endpoint.last_seen) === "offline";
   const lastReport = offlineHealthReport(endpoint);
   const diskPercent = lastReport ? lastReport.disk_percent : audit.hardware.diskPercent;
@@ -825,32 +837,46 @@ export default function EndpointDetailPage() {
       <SectionCard
         icon={<ShieldCheck className="size-4" aria-hidden="true" />}
         title="Security Controls"
-        description="Live protection and patch status, plus hardening controls from the latest audit"
+        description="Live checks update with agent telemetry. Audit findings reflect the last completed audit."
         data-ocid="endpoint_detail.security"
       >
-        <div className="grid gap-3 sm:grid-cols-2">
-          {CONTROL_DEFS.filter(
-            (c) => !c.applicableOs || c.applicableOs.includes(endpoint.os),
-          ).map((c) => (
-            <ControlToggle
-              key={c.key}
-              label={c.label}
-              description={c.description}
-              enabled={c.key === "firewall" ? endpoint.firewall_active
-                : c.key === "antivirus" ? endpoint.antivirus_active : audit.security[c.key]}
-              applicable={!c.applicableOs || c.applicableOs.includes(endpoint.os)}
-            />
-          ))}
-        </div>
-        {windowsSecurity && (
-          <div className="mt-3 grid gap-3 sm:grid-cols-2">
-            <ControlToggle label="Antivirus definitions" description="Current definitions from the active antivirus provider"
-              enabled={windowsSecurity.signatures} enabledLabel="Current" disabledLabel="Outdated" applicable />
-            <ControlToggle label="Windows security updates" description="Applicable security updates are within the patch deadline"
-              enabled={windowsSecurity.security_updates} enabledLabel="Within policy" disabledLabel="Overdue" applicable />
-            <ControlToggle label="System drive BitLocker" description="BitLocker protection is active on the Windows system drive"
-              enabled={windowsSecurity.system_drive_encryption} enabledLabel="Protected" disabledLabel="Unprotected" applicable />
+        <section aria-label="Live security checks" className="space-y-2">
+          <h3 className="text-sm font-semibold text-foreground">Live security checks</h3>
+          <div className="grid gap-3 sm:grid-cols-2">
+            {liveControls.map((control) => (
+              <ControlToggle
+                key={control.key}
+                label={control.label}
+                description={control.description}
+                enabled={control.key === "firewall" ? endpoint.firewall_active : endpoint.antivirus_active}
+                applicable
+              />
+            ))}
+            {windowsSecurity && (
+              <ControlToggle label="Antivirus definitions" description="Current definitions from the active antivirus provider"
+                enabled={windowsSecurity.signatures} enabledLabel="Current" disabledLabel="Outdated" applicable />
+            )}
           </div>
+        </section>
+        {auditControls.length > 0 && (
+          <section aria-label="Latest audit findings" className="mt-4 space-y-2 border-t border-border pt-4">
+            <div>
+              <h3 className="text-sm font-semibold text-foreground">Latest audit findings</h3>
+              <p className="text-xs text-muted-foreground">These findings are excluded from Security Health.</p>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {auditControls.map((control) => (
+                <ControlToggle
+                  key={control.key}
+                  label={control.label}
+                  description={control.description}
+                  enabled={audit.security[control.key]}
+                  informational={control.informational}
+                  applicable
+                />
+              ))}
+            </div>
+          </section>
         )}
         <div className="mt-4 space-y-3 border-t border-border pt-4">
             <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">

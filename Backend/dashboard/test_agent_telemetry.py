@@ -232,6 +232,21 @@ class WindowsEnrollmentTests(TestCase):
         EndpointStatus.objects.filter(pk=self.endpoint.pk).update(disk_percent=None)
         self.assertEqual(status()["last_reported_health"]["health_score"], 100)
 
+        observations = self.endpoint.telemetry_observed_at
+        old_score = observations["last_complete_health_v2"]
+        old_score.update(score=45, security_score=75, status="critical",
+                         deductions=[{"reason": "CPU usage", "points": 30}])
+        old_score["security_coverage"] = {
+            "reporting": 5, "total": 5,
+            "checks": {"firewall": True, "antivirus": True, "signatures": True,
+                       "security_updates": False, "system_drive_encryption": False},
+        }
+        EndpointStatus.objects.filter(pk=self.endpoint.pk).update(telemetry_observed_at=observations)
+        last_reported = status()["last_reported_health"]
+        self.assertEqual((last_reported["health_score"], last_reported["health_status"]), (70, "warning"))
+        self.assertEqual(last_reported["breakdown"]["security_coverage"]["total"], 3)
+        self.assertEqual(last_reported["breakdown"]["deductions"], old_score["deductions"])
+
         EndpointStatus.objects.filter(pk=self.endpoint.pk).update(last_seen=now())
         self.assertIsNone(status()["last_reported_health"])
 
@@ -298,7 +313,6 @@ class WindowsEnrollmentTests(TestCase):
                 self.assertEqual(result["audit"]["risk_score"], 5)
                 self.assertEqual((result["health_score"], result["health_breakdown"]["security_score"]), (100, 100))
 
-    @override_settings(WINDOWS_SECURITY_PATCH_GRACE_DAYS=14)
     def test_windows_security_reports_partial_and_full_coverage_without_an_audit(self):
         self.assertEqual(self.enroll().status_code, 200)
         token = Token.objects.create(user=self.license.company.admin_user)
@@ -320,33 +334,33 @@ class WindowsEnrollmentTests(TestCase):
         old_agent = breakdown()
         self.assertEqual(old_agent["score"], 100)
         self.assertEqual(old_agent["security_coverage"]["reporting"], 2)
-        self.assertEqual(old_agent["security_coverage"]["total"], 5)
+        self.assertEqual(old_agent["security_coverage"]["total"], 3)
 
         self.assertEqual(send(2, windows_signatures_current=True, windows_patch_age_days=14,
-                              windows_system_drive_protected=True).status_code, 200)
+                              windows_system_drive_protected=False).status_code, 200)
         full = breakdown()
-        self.assertEqual((full["score"], full["security_coverage"]["reporting"]), (85, 5))
-        self.assertIs(full["security_coverage"]["checks"]["security_updates"], False)
+        self.assertEqual((full["score"], full["security_coverage"]["reporting"]), (100, 3))
+        self.assertEqual(set(full["security_coverage"]["checks"]), {"firewall", "antivirus", "signatures"})
         self.assertEqual(send(1, windows_patch_age_days=0).status_code, 200)
-        self.assertEqual(breakdown()["security_score"], 85)
+        self.assertEqual(breakdown()["security_score"], 100)
 
         self.assertEqual(send(3, windows_patch_age_days=True).status_code, 400)
         self.assertEqual(send(4, windows_patch_age_days=0, firewall_active=False,
                               windows_signatures_current=None).status_code, 200)
         partial = breakdown()
-        self.assertEqual(partial["security_coverage"]["reporting"], 4)
+        self.assertEqual(partial["security_coverage"]["reporting"], 2)
         self.assertIsNone(partial["security_coverage"]["checks"]["signatures"])
-        self.assertEqual(partial["security_score"], 65)
+        self.assertEqual(partial["security_score"], 50)
         self.assertEqual(send(5, windows_signatures_current=True).status_code, 200)
-        self.assertEqual(breakdown()["security_score"], 70)
+        self.assertEqual(breakdown()["security_score"], 60)
 
         self.endpoint.refresh_from_db()
         observed = self.endpoint.telemetry_observed_at
-        observed["windows_patch_age_days"] = (stamp - timedelta(minutes=66)).isoformat()
+        observed["windows_signatures_current"] = (stamp - timedelta(minutes=3)).isoformat()
         self.endpoint.save(update_fields=["telemetry_observed_at"])
         expired = breakdown()
-        self.assertIsNone(expired["security_coverage"]["checks"]["security_updates"])
-        self.assertEqual(expired["security_coverage"]["reporting"], 4)
+        self.assertIsNone(expired["security_coverage"]["checks"]["signatures"])
+        self.assertEqual(expired["security_coverage"]["reporting"], 2)
         self.assertFalse(EndpointReport.objects.exists())
 
     def test_windows_metadata_only_collector_submissions(self):

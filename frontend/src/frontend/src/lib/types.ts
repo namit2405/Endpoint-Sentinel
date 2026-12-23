@@ -63,7 +63,7 @@ export type HealthFilter = "all" | EndpointHealthGroup;
 export interface WindowsSecurityCoverage {
   reporting: number;
   total: number;
-  checks: Record<"firewall" | "antivirus" | "signatures" | "security_updates" | "system_drive_encryption", boolean | null>;
+  checks: Record<"firewall" | "antivirus" | "signatures", boolean | null>;
 }
 
 export interface HealthBreakdown {

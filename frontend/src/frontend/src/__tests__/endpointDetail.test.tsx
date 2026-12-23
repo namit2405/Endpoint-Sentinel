@@ -96,9 +96,14 @@ describe("Endpoint Detail page", () => {
     expect(screen.queryByText("Auditd")).not.toBeInTheDocument();
     expect(screen.queryByText("Passwordless sudo")).not.toBeInTheDocument();
 
-    expect(
-      screen.getByRole("status", { name: "Firewall disabled" }),
-    ).toBeInTheDocument();
+    const live = within(screen.getByRole("region", { name: "Live security checks" }));
+    expect(live.getByRole("status", { name: "Firewall disabled" })).toHaveClass("text-destructive");
+
+    const audit = within(screen.getByRole("region", { name: "Latest audit findings" }));
+    expect(audit.getByText("These findings are excluded from Security Health.")).toBeInTheDocument();
+    for (const name of ["Encryption disabled", "Secure Boot disabled", "TPM disabled"]) {
+      expect(audit.getByRole("status", { name })).toHaveClass("text-muted-foreground");
+    }
   });
 
   it("renders compliance findings with impact scores", async () => {

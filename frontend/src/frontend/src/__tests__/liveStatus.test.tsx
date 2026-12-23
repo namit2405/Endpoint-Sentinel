@@ -89,9 +89,9 @@ describe("Live Status page", () => {
     expect(sortedRows[1]).toHaveTextContent("srv-backup-04");
     const securityColumn = headings.indexOf("Security Health");
     expect(within(sortedRows[1]).getAllByRole("cell")[securityColumn]).toHaveTextContent("0");
-    expect(within(sortedRows[1]).getAllByRole("cell")[securityColumn]).toHaveTextContent("2/5 reporting");
+    expect(within(sortedRows[1]).getAllByRole("cell")[securityColumn]).toHaveTextContent("2/3 reporting");
     const allChecks = screen.getByRole("row", { name: /ws-fin-01/ });
-    expect(within(allChecks).getAllByRole("cell")[securityColumn]).toHaveTextContent("5/5 reporting");
+    expect(within(allChecks).getAllByRole("cell")[securityColumn]).toHaveTextContent("3/3 reporting");
     const withoutAudit = screen.getByRole("row", { name: /srv-staging-11/ });
     expect(within(withoutAudit).getAllByRole("cell")[securityColumn]).toHaveTextContent("100");
     expect(within(withoutAudit).getAllByRole("cell")[headings.indexOf("Health")]).toHaveTextContent("84");
