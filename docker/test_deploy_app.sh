@@ -40,7 +40,13 @@ case "$1 $2" in
       *com.docker.compose.service*) echo endpoint-sentinel ;;
       '{{.State.Running}}') echo true ;;
       '{{.Image}}') echo 'sha256:0123456789abcdef' ;;
-      '{{json .Mounts}}') echo '[{"Type":"volume","Name":"endpoint_reports","Destination":"/app/Backend/Reports"},{"Type":"volume","Name":"endpoint_static","Destination":"/app/Backend/staticfiles"}]' ;;
+      '{{json .Mounts}}')
+        printf '%s' '[{"Type":"volume","Name":"endpoint_reports","Destination":"/app/Backend/Reports","RW":true},{"Type":"volume","Name":"endpoint_static","Destination":"/app/Backend/staticfiles","RW":true}'
+        if [[ "${MOCK_GEOIP:-0}" == 1 ]]; then
+            printf ',{"Type":"bind","Source":"/data/endpoint-sentinel/geoip/City.mmdb","Destination":"/etc/endpoint-sentinel/City.mmdb","RW":%s}' "${MOCK_GEOIP_LIVE_RW:-false}"
+        fi
+        echo ']'
+        ;;
       '{{json .Config.Env}}')
         watchdog='mock$example${LOOKUP}$$'
         if [[ "${MOCK_CREDENTIAL_DRIFT:-0}" == 1 ]] ||
@@ -70,7 +76,19 @@ case "$1 $2" in
         if [[ "${MOCK_EXTRA_SERVICE:-0}" == 1 ]]; then echo endpoint-postgres; fi
         ;;
       'config --format')
-        cat <<'JSON'
+        "${DEPLOY_FIXTURE_PYTHON:-python3}" -c '
+import json, os, sys
+spec = json.load(sys.stdin)
+if os.environ.get("MOCK_GEOIP") == "1":
+    app = spec["services"]["endpoint-sentinel"]
+    app["environment"]["GEOIP_CITY_DATABASE"] = "/etc/endpoint-sentinel/City.mmdb"
+    app["volumes"].append({
+        "type": "bind", "source": os.environ.get("MOCK_GEOIP_SOURCE", "/data/endpoint-sentinel/geoip/City.mmdb"),
+        "target": "/etc/endpoint-sentinel/City.mmdb",
+        "read_only": os.environ.get("MOCK_GEOIP_CONFIG_RW") != "true", "bind": {"create_host_path": False},
+    })
+json.dump(spec, sys.stdout)
+' <<'JSON'
 {"services":{"endpoint-sentinel":{"container_name":"endpoint-sentinel","environment":{"DB_HOST":"endpoint-postgres","DB_NAME":"endpoint_sentinel","DB_PORT":"5432","DB_USER":"endpoint_app","WG_PASSWORD":"mock$$example$${LOOKUP}$$$$","AUXILIARY_SETTING":"preserve"},"ports":[{"published":"8001","target":8001,"host_ip":"127.0.0.1"}],"volumes":[{"type":"volume","source":"endpoint_reports","target":"/app/Backend/Reports"},{"type":"volume","source":"endpoint_static","target":"/app/Backend/staticfiles"}],"networks":{"endpoint-network":{}}}},"networks":{"endpoint-network":{"external":true,"name":"deployment_endpoint-network"}},"volumes":{"endpoint_reports":{"name":"endpoint_reports"},"endpoint_static":{"name":"endpoint_static"}}}
 JSON
         ;;
@@ -151,4 +169,11 @@ if MOCK_WINDOWS_UPDATES=true MOCK_PROBE_WINDOWS_UPDATES=false bash "$scratch/run
 if grep -Eq ' up ' "$scratch/calls"; then exit 1; fi
 
 bash "$scratch/runner" rollback "$MOCK_PREVIOUS"
+
+MOCK_GEOIP=1 bash "$scratch/runner" deploy "$MOCK_TARGET"
+for override in MOCK_GEOIP_SOURCE=/etc/passwd MOCK_GEOIP_CONFIG_RW=true MOCK_GEOIP_LIVE_RW=true; do
+    : > "$scratch/calls"
+    if env MOCK_GEOIP=1 "$override" bash "$scratch/runner" deploy "$MOCK_TARGET"; then exit 1; fi
+    if grep -Eq ' (up|run|pull) ' "$scratch/calls"; then exit 1; fi
+done
 echo 'Application-only deployment, lock, database exclusion and readiness rollback verified with mocked Docker'

@@ -103,7 +103,17 @@ import json, subprocess, sys
 spec = json.load(sys.stdin)
 app = spec["services"]["endpoint-sentinel"]
 ports = {(str(x["published"]), x["target"], x.get("host_ip")) for x in app["ports"]}
-volumes = {(x["type"], spec["volumes"][x["source"]]["name"], x["target"]) for x in app["volumes"]}
+geoip_source = "/data/endpoint-sentinel/geoip/City.mmdb"
+geoip_target = "/etc/endpoint-sentinel/City.mmdb"
+volumes = {(x["type"], spec["volumes"][x["source"]]["name"], x["target"])
+           for x in app["volumes"] if x["type"] == "volume"}
+binds = [x for x in app["volumes"] if x["type"] == "bind"]
+safe_geoip_bind = len(binds) == 1 and (
+    binds[0].get("source") == geoip_source
+    and binds[0].get("target") == geoip_target
+    and binds[0].get("read_only") is True
+    and binds[0].get("bind", {}).get("create_host_path") is False
+)
 network = spec["networks"]["endpoint-network"]
 environment = app.get("environment", {})
 valid = (
@@ -121,6 +131,9 @@ valid = (
     and ports == {("8001", 8001, "127.0.0.1")}
     and len(volumes) == 2
     and {mount[2] for mount in volumes} == {"/app/Backend/Reports", "/app/Backend/staticfiles"}
+    and len(app["volumes"]) == len(volumes) + len(binds)
+    and (safe_geoip_bind if environment.get("GEOIP_CITY_DATABASE") == geoip_target
+         else not binds and not environment.get("GEOIP_CITY_DATABASE"))
 )
 if not valid:
     sys.exit("Unexpected Compose network, service, port or volume configuration.")
@@ -128,8 +141,13 @@ if not valid:
 live_mounts = json.loads(subprocess.check_output([
     "docker", "inspect", "--format", "{{json .Mounts}}", "endpoint-sentinel"
 ], text=True))
-if volumes != {(entry["Type"], entry.get("Name"), entry["Destination"]) for entry in live_mounts}:
-    sys.exit("Application volume names differ from the running container.")
+expected_mounts = {(kind, name, target, True) for kind, name, target in volumes}
+if safe_geoip_bind:
+    expected_mounts.add(("bind", geoip_source, geoip_target, False))
+actual_mounts = {(entry["Type"], entry.get("Name") if entry["Type"] == "volume" else entry.get("Source"),
+                  entry["Destination"], entry["RW"]) for entry in live_mounts}
+if expected_mounts != actual_mounts:
+    sys.exit("Application mounts differ from the running container.")
 '
 
 # Read values from Docker rather than parsing the dollar escapes in Compose
