@@ -8,6 +8,7 @@ django-cors-headers==4.3.1
 gunicorn==23.0.0
 jmespath==1.1.0
 lxml==5.2.2
+maxminddb==3.3.0
 msal==1.40.0
 packaging==26.3
 psycopg2-binary==2.9.9

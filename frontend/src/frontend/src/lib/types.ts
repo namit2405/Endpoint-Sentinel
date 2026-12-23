@@ -177,6 +177,23 @@ export interface UserSession {
   type: "console" | "rdp" | "unknown";
 }
 
+export interface PublicEgressAddress {
+  address: string;
+  ptr: string | null;
+  location?: {
+    city: string | null;
+    region: string | null;
+    country: string | null;
+    accuracy_radius_km: number | null;
+  } | null;
+}
+
+export interface PublicEgress {
+  observed_at: string;
+  ipv4?: PublicEgressAddress;
+  ipv6?: PublicEgressAddress;
+}
+
 export interface EndpointNetwork {
   interface?: string;
   address?: string;
@@ -217,6 +234,7 @@ export interface EndpointStatus {
   user_sessions?: UserSession[] | null;
   last_active_user?: string | null;
   network?: EndpointNetwork | null;
+  public_egress?: PublicEgress | null;
   connection_uptime: number;
   audit: EndpointAudit;
 }

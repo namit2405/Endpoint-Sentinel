@@ -67,6 +67,7 @@ urlpatterns = [
     path("api/agent/windows/package/<str:name>", windows_package.windows_package_file, name="api_windows_package"),
     path("api/agent/windows/releases/<str:version>/<str:name>", windows_update_api.package_file),
     path("api/agent/windows/updates/", windows_update_api.agent_update),
+    path("api/agent/windows/egress/", windows_update_api.agent_egress),
     path("api/dashboard/agent-updates/", windows_update_api.dashboard_updates),
     path("api/agent/windows/audit-upload/", windows_package.windows_audit_upload, name="api_windows_audit_upload"),
     path("api/agent/windows/confirm/", agent_enrollment.confirm_windows, name="api_windows_confirm"),

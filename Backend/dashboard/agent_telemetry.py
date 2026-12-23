@@ -17,6 +17,7 @@ from .health import (
     TELEMETRY_MAX_AGE, WINDOWS_SECURITY_MAX_AGE, WINDOWS_SECURITY_VALUES,
     current_health, observed_at, remember_complete_health,
 )
+from .public_egress import clean_public_egress
 from .models import EndpointDevice, EndpointMetricsHistory, EndpointStatus, LicenseDeviceRecord
 from .presence import ONLINE_AGE
 from .services.power import normalize_mac
@@ -193,6 +194,9 @@ def validate_fields(data):
                     if number is not None and (type(number) is not int or not 0 <= number <= 2**64 - 1):
                         raise TelemetryValidationError(f"Invalid network {name}")
                     network[name] = number
+            public_egress = clean_public_egress(value.get("public_egress"))
+            if public_egress:
+                network["public_egress"] = public_egress
             value = network
         patch["network"] = value
     return patch

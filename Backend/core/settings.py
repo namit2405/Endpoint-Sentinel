@@ -144,6 +144,9 @@ EMAIL_TIMEOUT = 10
 DEFAULT_FROM_EMAIL = config('DEFAULT_FROM_EMAIL', default='')
 
 # ── Report Storage ────────────────────────────────────────────────────────
+GEOIP_CITY_DATABASE = config("GEOIP_CITY_DATABASE", default="")
+AGENT_EGRESS_TRUSTED_PROXY_CIDRS = config("AGENT_EGRESS_TRUSTED_PROXY_CIDRS", default="", cast=Csv())
+
 REPORT_STORAGE = config('REPORT_STORAGE', default='local').lower()
 
 # ── Filebase S3-Compatible Storage ─────────────────────────────────────────────

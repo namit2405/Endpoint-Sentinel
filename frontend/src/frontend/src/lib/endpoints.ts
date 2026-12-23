@@ -71,6 +71,7 @@ export async function fetchEndpoints(
         ? ep.user_sessions ?? null : null,
       last_active_user: ep.last_active_user ?? ep.username ?? null,
       network: fresh ? ep.network ?? null : null,
+      public_egress: ep.public_egress ?? null,
       connection_uptime: ep.connection_started_at
         ? Math.floor((Date.now() - new Date(ep.connection_started_at).getTime()) / 1000)
         : 0,

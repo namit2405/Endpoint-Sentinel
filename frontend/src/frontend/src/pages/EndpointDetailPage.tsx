@@ -3,6 +3,7 @@ import { LastReportedData } from "@/components/LastReportedData";
 import { SecurityHealthBadge } from "@/components/SecurityHealthBadge";
 import { displayedHealthReadings, isStaleReading, offlineHealthReport } from "@/lib/endpoint-readings";
 import { Button } from "@/components/ui/button";
+import { PublicEgressDetails } from "@/components/PublicEgressDetails";
 import { Fragment, useState } from "react";
 import { groupProcesses } from "@/lib/processes";
 import {
@@ -616,6 +617,12 @@ export default function EndpointDetailPage() {
           <dl className="divide-y divide-border">
             <StatRow label="IP address" value={endpoint.ip_address} mono />
             <StatRow label="Registered MAC" value={endpoint.mac_address} mono />
+            {endpoint.public_egress && (
+              <div className="space-y-2 py-2.5">
+                <dt className="text-sm text-muted-foreground">Public network</dt>
+                <dd><PublicEgressDetails sample={endpoint.public_egress} /></dd>
+              </div>
+            )}
             {endpoint.network?.interface && <StatRow label="Reporting interface" value={endpoint.network.interface} />}
             {endpoint.network?.local_mac && <StatRow label="Interface MAC" value={endpoint.network.local_mac} mono />}
             {endpoint.network?.link_speed_bps != null && (
