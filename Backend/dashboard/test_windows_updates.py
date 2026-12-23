@@ -7,6 +7,7 @@ from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import skipUnless
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
@@ -95,6 +96,68 @@ class WindowsUpdateProtocolTests(TestCase):
         self.assertEqual(self.post(UPDATE, {"action": "check"}, self.agent("2.1.3")).status_code, 404)
         self.policy.refresh_from_db()
         self.assertFalse(self.policy.automatic)
+
+    @override_settings(AGENT_EGRESS_TRUSTED_PROXY_CIDRS=["172.20.0.1/32"])
+    def test_first_party_egress_reports_only_verified_public_peer(self):
+        url = "/api/agent/windows/egress/"
+        self.assertEqual(self.client.get(url).status_code, 401)
+        headers = self.agent("2.1.8")
+        for peer, forwarded, expected in (
+            ("1.1.1.1", "8.8.8.8", "1.1.1.1"),
+            ("172.20.0.1", "2606:4700:4700::1111", "2606:4700:4700::1111"),
+            ("172.20.0.1", "192.168.1.116", None),
+            ("172.20.0.1", "8.8.8.8, 1.1.1.1", None),
+            ("172.20.0.2", "8.8.8.8", None),
+        ):
+            with self.subTest(peer=peer, forwarded=forwarded):
+                response = self.client.get(url, REMOTE_ADDR=peer, HTTP_X_AGENT_EGRESS_IP=forwarded, **headers)
+                self.assertEqual(response.json(), {"address": expected})
+
+    def test_geoip_enrichment_uses_local_database_and_reports_accuracy_radius(self):
+        from .public_egress import public_egress_for_dashboard
+
+        sample = {"public_egress": {
+            "observed_at": now().isoformat(), "ipv4": {"address": "8.8.8.8", "ptr": "dns.google"},
+        }}
+        with TemporaryDirectory() as directory:
+            database = Path(directory) / "city.mmdb"
+            database.touch()
+            with override_settings(GEOIP_CITY_DATABASE=str(database)), patch(
+                "dashboard.public_egress.maxminddb.open_database",
+            ) as open_database:
+                reader = open_database.return_value.__enter__.return_value
+                reader.get.return_value = {
+                    "city": {"names": {"en": "Fixture City"}},
+                    "country": {"names": {"en": "Fixture Country"}},
+                    "location": {"accuracy_radius": 90},
+                }
+                result = public_egress_for_dashboard(sample, now())
+                self.assertEqual(result["ipv4"]["location"], {
+                    "city": "Fixture City", "region": None, "country": "Fixture Country", "accuracy_radius_km": 90,
+                })
+                reader.get.assert_called_once_with("8.8.8.8")
+
+    def test_network_egress_survives_authenticated_ingest_and_stale_readings_expire(self):
+        stamp = now()
+        result = self.post("/api/agent/health-monitoring/", {
+            "hostname": self.device.hostname, "mac_address": TARGET, "agent_version": "2.1.8",
+            "timestamp": stamp.isoformat(), "collection_type": "telemetry", "cpu_percent": 10,
+            "network": {"address": "192.168.1.5", "public_egress": {
+                "observed_at": stamp.isoformat(),
+                "ipv4": {"address": "8.8.8.8", "ptr": "DNS.GOOGLE.", "location": {"city": "Untrusted"}},
+                "ipv6": {"address": "fe80::1", "ptr": "local.invalid"},
+            }},
+        }, self.agent("2.1.8"))
+        self.assertEqual(result.status_code, 200, result.content)
+        self.device.status.refresh_from_db()
+        network = self.device.status.network
+        self.assertEqual(network["address"], "192.168.1.5")
+        result = self.client.get(DASHBOARD, **self.owner).json()["devices"][0]["public_egress"]
+        self.assertEqual(result["ipv4"], {"address": "8.8.8.8", "ptr": "dns.google"})
+        self.assertNotIn("ipv6", result)
+        network["public_egress"]["observed_at"] = (stamp - timedelta(minutes=31)).isoformat()
+        EndpointStatus.objects.filter(pk=self.device.status.pk).update(network=network)
+        self.assertIsNone(self.client.get(DASHBOARD, **self.owner).json()["devices"][0]["public_egress"])
 
     def test_production_fleet_updates_extend_beyond_the_original_allowlist(self):
         with override_settings(

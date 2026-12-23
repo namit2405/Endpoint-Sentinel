@@ -19,6 +19,7 @@ from .models import (
     EndpointDevice, EndpointStatus, LicenseDeviceRecord, WindowsAgentRelease, WindowsUpdateAssignment,
     WindowsUpdateEvent, WindowsUpdatePolicy, WindowsUpdateStatus,
 )
+from .public_egress import observed_egress, public_egress_for_dashboard
 from .windows_package import request_device, windows_package_enabled
 from . import windows_updates as updates
 
@@ -43,6 +44,16 @@ def package_response(release, name):
     if hashlib.sha256(data).hexdigest() != entry["sha256"]:
         return failure("Release integrity check failed", 503)
     response = HttpResponse(data, content_type="application/octet-stream")
+    response["Cache-Control"] = "private, no-store"
+    return response
+
+
+@require_GET
+def agent_egress(request):
+    if not request_device(request):
+        return failure("Unauthorized", 401)
+    address = observed_egress(request)
+    response = JsonResponse({"address": str(address) if address else None})
     response["Cache-Control"] = "private, no-store"
     return response
 
@@ -278,6 +289,7 @@ def dashboard_state(request, company):
         latest.setdefault(item.device_id, item)
         if item.verified_at:
             successes.setdefault(item.device_id, item.verified_at)
+    at = timezone.now()
     for device in devices:
         reason = unavailable_reason(device)
         status = getattr(device, "status", None)
@@ -291,6 +303,7 @@ def dashboard_state(request, company):
             "last_check": state.checked_at if state else None,
             "last_success": successes.get(device.pk),
             "updatable": not reason, "unavailable_reason": reason,
+            "public_egress": public_egress_for_dashboard(status.network if status else None, at),
             "assignment": export_assignment(item, list(item.attempts.all())) if item else None,
         })
     payload["devices"].extend(legacy_device_rows(company, devices))

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { PublicEgressDetails } from "@/components/PublicEgressDetails";
+import type { PublicEgress } from "@/lib/types";
 import { apiClient } from "@/lib/api-client";
 
 type Channel = "pilot" | "stable";
@@ -16,7 +18,7 @@ type Assignment = {
 type Device = {
   id: string; hostname: string; installed: string; verified: string | null;
   last_check: string | null; last_success: string | null; pilot: boolean; assignment: Assignment | null;
-  updatable: boolean; unavailable_reason: string;
+  updatable: boolean; unavailable_reason: string; public_egress?: PublicEgress | null;
 };
 type EnabledAgentUpdates = {
   enabled: true; can_publish: boolean; backend_version: string;
@@ -182,7 +184,7 @@ export default function AgentUpdatesPage() {
             </div>
             <div className="overflow-x-auto">
               <table className="w-full min-w-[70rem] text-left">
-                <thead><tr>{["Select", "Endpoint", "Installed", "Verified running", "Target", "Previous",
+                <thead><tr>{["Select", "Endpoint", "Public network", "Installed", "Verified running", "Target", "Previous",
                   "Last check", "Last success", "Update status", "Failure reason", "Retries", "Action"].map((heading) =>
                   <th className="p-2" key={heading}>{heading}</th>)}</tr></thead>
                 <tbody>{state.devices.map((device) => (
@@ -196,6 +198,7 @@ export default function AgentUpdatesPage() {
                       {device.hostname}{device.pilot && " (Pilot)"}
                       {!device.updatable && <p className="text-xs text-muted-foreground">{device.unavailable_reason}</p>}
                     </td>
+                    <td className="min-w-52 p-2"><PublicEgressDetails sample={device.public_egress} /></td>
                     {[device.installed || null, device.verified,
                       device.assignment?.target, device.assignment?.previous, displayDate(device.last_check),
                       displayDate(device.last_success), device.assignment?.state, device.assignment?.reason,

@@ -37,6 +37,7 @@ from .health import (
     refresh_recorded_windows_health, utilization_averages,
 )
 from .presence import presence_at
+from .public_egress import public_egress_for_dashboard
 from .windows_package import request_device, windows_bootstrap_enabled, windows_package_enabled, windows_package_manifest
 from .package_catalog import PackageIntegrityError
 from .risk import calculate, DEDUCTIONS
@@ -160,6 +161,7 @@ def endpoints_status(request):
             "health_breakdown": health,
             "last_reported_health": last_reported_health,
             **readings,
+            "public_egress": public_egress_for_dashboard(readings["network"], _now),
             "metric_states": {
                 name: "fresh" if value is not None else "stale" if getattr(ep, name) is not None
                 and ep.last_health_check else "unavailable"

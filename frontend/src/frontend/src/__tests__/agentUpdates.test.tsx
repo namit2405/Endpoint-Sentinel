@@ -24,6 +24,12 @@ it("displays an unverified target and assigns only the selected device", async (
     devices: [{
       id: "device-fixture", hostname: "Lab PC", installed: "2.1.4", verified: "2.1.3", pilot: false,
       last_check: null, last_success: null, updatable: true, unavailable_reason: "",
+      public_egress: {
+        observed_at: "2026-01-01T00:00:00Z",
+        ipv4: { address: "8.8.8.8", ptr: "dns.google", location: {
+          city: "Fixture City", region: null, country: "Fixture Country", accuracy_radius_km: 90,
+        } },
+      },
       assignment: { id: 1, target: "2.1.4", previous: "2.1.3", state: "installing", operation: "update",
         reason: "", retry_count: 0, verified_at: null },
     }, {
@@ -39,6 +45,9 @@ it("displays an unverified target and assigns only the selected device", async (
   expect(await screen.findByText("0 of 1 verified")).toBeInTheDocument();
   const row = screen.getByRole("row", { name: /Lab PC/ });
   expect(within(row).getByText("installing")).toBeInTheDocument();
+  expect(within(row).getByText("IPv4 8.8.8.8")).toBeInTheDocument();
+  expect(within(row).getByText("Reverse DNS · dns.google")).toBeInTheDocument();
+  expect(within(row).getByText("Approximate network location · Fixture City, Fixture Country (90 km radius)")).toBeInTheDocument();
   expect(screen.getByText("1 of 2 eligible for managed updates")).toBeInTheDocument();
   const legacy = within(screen.getByRole("row", { name: /Legacy PC/ }));
   expect(legacy.getByText("2.1.1")).toBeInTheDocument();
