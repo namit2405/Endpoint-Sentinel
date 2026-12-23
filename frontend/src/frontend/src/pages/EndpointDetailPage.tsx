@@ -825,7 +825,7 @@ export default function EndpointDetailPage() {
       <SectionCard
         icon={<ShieldCheck className="size-4" aria-hidden="true" />}
         title="Security Controls"
-        description="Live protection and patch status, plus hardening controls from the latest audit"
+        description="Live protection status and hardening controls from the latest audit"
         data-ocid="endpoint_detail.security"
       >
         <div className="grid gap-3 sm:grid-cols-2">
@@ -846,10 +846,6 @@ export default function EndpointDetailPage() {
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
             <ControlToggle label="Antivirus definitions" description="Current definitions from the active antivirus provider"
               enabled={windowsSecurity.signatures} enabledLabel="Current" disabledLabel="Outdated" applicable />
-            <ControlToggle label="Windows security updates" description="Applicable security updates are within the patch deadline"
-              enabled={windowsSecurity.security_updates} enabledLabel="Within policy" disabledLabel="Overdue" applicable />
-            <ControlToggle label="System drive BitLocker" description="BitLocker protection is active on the Windows system drive"
-              enabled={windowsSecurity.system_drive_encryption} enabledLabel="Protected" disabledLabel="Unprotected" applicable />
           </div>
         )}
         <div className="mt-4 space-y-3 border-t border-border pt-4">

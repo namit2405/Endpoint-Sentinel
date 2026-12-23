@@ -44,12 +44,10 @@ export function fleetFixture() {
         cpu_percent: 20 + index, memory_percent: 41 + index, disk_percent: 41 + index,
         security_score: 50 * (Number(firewall) + Number(antivirus)),
         ...(os === "Windows" ? { security_coverage: {
-          reporting: index === 3 ? 5 : 2, total: 5,
+          reporting: index === 3 ? 3 : 2, total: 3,
           checks: {
             firewall, antivirus,
             signatures: index === 3 ? true : null,
-            security_updates: index === 3 ? true : null,
-            system_drive_encryption: index === 3 ? true : null,
           },
         } } : {}),
         score: healthScore,

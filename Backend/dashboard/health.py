@@ -2,7 +2,6 @@
 
 from datetime import timedelta
 
-from django.conf import settings
 from django.db.models import Avg, F, Q
 from django.utils.dateparse import parse_datetime
 
@@ -19,8 +18,6 @@ WINDOWS_SECURITY_WEIGHTS = {
     "firewall": 30,
     "antivirus": 30,
     "signatures": 15,
-    "security_updates": 15,
-    "system_drive_encryption": 10,
 }
 DASHBOARD_FIELDS = ("cpu_percent", "memory_percent", "disk_percent", "uptime_seconds")
 UTILIZATION_DEDUCTIONS = (("CPU usage", 30), ("RAM usage", 30), ("Disk usage", 25))
@@ -53,18 +50,20 @@ def session_reading(endpoint, name, at):
 
 
 def assess_security(endpoint, at, firewall, antivirus):
-    score = live_security_score(firewall, antivirus)
     if "windows" not in endpoint.os.lower():
-        return score, None
+        return live_security_score(firewall, antivirus), None
 
-    patch_age = session_reading(endpoint, "windows_patch_age_days", at)
     checks = {
         "firewall": firewall,
         "antivirus": antivirus,
         "signatures": session_reading(endpoint, "windows_signatures_current", at),
-        "security_updates": None if patch_age is None else patch_age < settings.WINDOWS_SECURITY_PATCH_GRACE_DAYS,
-        "system_drive_encryption": session_reading(endpoint, "windows_system_drive_protected", at),
     }
+    return windows_security_assessment(checks)
+
+
+def windows_security_assessment(checks):
+    firewall, antivirus = checks["firewall"], checks["antivirus"]
+    score = live_security_score(firewall, antivirus)
     reporting = [name for name, value in checks.items() if value is not None]
     if score is not None:
         weight = sum(WINDOWS_SECURITY_WEIGHTS[name] for name in reporting)
@@ -119,9 +118,23 @@ def assess_health(endpoint, at, averages=None):
     for (label, points), value in zip(UTILIZATION_DEDUCTIONS, readings):
         if value == 100:
             result["deductions"].append({"reason": label, "points": points})
+    return with_health_score(result, security)
+
+
+def with_health_score(result, security):
     score = max(0, security - sum(item["points"] for item in result["deductions"]))
-    result.update(score=score, status="critical" if score < 50 else "warning" if score < 75 else "healthy")
-    return result
+    return {**result, "score": score, "status": "critical" if score < 50 else "warning" if score < 75 else "healthy"}
+
+
+def refresh_recorded_windows_health(recorded):
+    coverage = recorded.get("security_coverage")
+    if not coverage or coverage["checks"].keys() == WINDOWS_SECURITY_WEIGHTS.keys():
+        return recorded
+
+    checks = {name: coverage["checks"].get(name) for name in WINDOWS_SECURITY_WEIGHTS}
+    security, coverage = windows_security_assessment(checks)
+    updated = {**recorded, "security_score": security, "security_coverage": coverage}
+    return with_health_score(updated, security) if security is not None and recorded["score"] is not None else updated
 
 
 def remember_complete_health(endpoint, at):

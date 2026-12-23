@@ -32,7 +32,10 @@ from rest_framework.permissions import IsAuthenticated
 from .models import EndpointDevice, EndpointReport, EndpointStatus, EndpointCommand, PowerActionLog
 from .api_views import _scope_reports, _scope_statuses
 from .agent_telemetry import PRESENCE_EPOCH, device_authorized, ingest, legacy_authorized, object_body, resolve_device
-from .health import DASHBOARD_FIELDS, LAST_COMPLETE_HEALTH, assess_health, fresh_value, observed_at, utilization_averages
+from .health import (
+    DASHBOARD_FIELDS, LAST_COMPLETE_HEALTH, assess_health, fresh_value, observed_at,
+    refresh_recorded_windows_health, utilization_averages,
+)
 from .presence import presence_at
 from .windows_package import request_device, windows_bootstrap_enabled, windows_package_enabled, windows_package_manifest
 from .package_catalog import PackageIntegrityError
@@ -119,6 +122,8 @@ def endpoints_status(request):
             if not recorded:
                 evaluated_at = ep.last_health_check or sample_at
                 recorded = assess_health(ep, evaluated_at)
+            else:
+                recorded = refresh_recorded_windows_health(recorded)
             timestamps = {name: observed_at(ep, name) for name in DASHBOARD_FIELDS}
             last_reported_health = {
                 "sample_at": sample_at.isoformat(),
