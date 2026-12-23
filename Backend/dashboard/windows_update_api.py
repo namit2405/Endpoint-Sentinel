@@ -4,6 +4,7 @@ from uuid import UUID
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
+from django.db.models import Prefetch, Q
 from django.http import HttpResponse, JsonResponse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
@@ -13,8 +14,9 @@ from rest_framework.decorators import api_view, authentication_classes, permissi
 from rest_framework.permissions import IsAuthenticated
 
 from .agent_telemetry import device_authorized, object_body
+from .services.power import normalize_mac
 from .models import (
-    EndpointDevice, EndpointStatus, WindowsAgentRelease, WindowsUpdateAssignment,
+    EndpointDevice, EndpointStatus, LicenseDeviceRecord, WindowsAgentRelease, WindowsUpdateAssignment,
     WindowsUpdateEvent, WindowsUpdatePolicy, WindowsUpdateStatus,
 )
 from .windows_package import request_device, windows_package_enabled
@@ -27,7 +29,7 @@ def failure(message, status=400):
 
 def device_for_updates(request):
     device = request_device(request)
-    if device and device.company_id and windows_package_enabled(device):
+    if device and managed_updates_allowed(device):
         return device
     return None
 
@@ -83,7 +85,7 @@ def agent_update(request):
     at = timezone.now()
     with transaction.atomic():
         device = EndpointDevice.objects.select_for_update().get(pk=device.pk)
-        if not device_authorized(request, device, device_only=True) or not windows_package_enabled(device):
+        if not device_authorized(request, device, device_only=True) or not managed_updates_allowed(device):
             return failure("Unauthorized", 401)
         policy = WindowsUpdatePolicy.objects.filter(company_id=device.company_id).first()
         assignment = updates.open_assignment(device)
@@ -151,11 +153,92 @@ def current_company(request):
     return None
 
 
-def eligible(company):
+def active_seats():
+    return LicenseDeviceRecord.objects.filter(deactivated_at__isnull=True).select_related("license")
+
+
+def registered_devices(company):
+    registered_ids = active_seats().filter(license__company=company).values("endpoint_device_id")
     return EndpointDevice.objects.filter(
-        company=company, is_active=True, os__icontains="windows", agent_token_digest__isnull=False,
-        status__isnull=False,
-    ).exclude(agent_token_digest="")
+        Q(company=company) | Q(company__isnull=True, pk__in=registered_ids), is_active=True,
+    ).select_related(
+        "company", "status",
+    ).prefetch_related(Prefetch("license_records", queryset=active_seats(), to_attr="update_seats"))
+
+
+def normalized_mac(value):
+    try:
+        return normalize_mac(value)
+    except ValueError:
+        return None
+
+
+def managed_updates_allowed(device):
+    if (not device.is_active or not device.company_id or device.company.status != "active"
+            or "windows" not in (device.os or "").lower() or not device.agent_token_digest):
+        return False
+    if settings.ENDPOINT_SENTINEL_PRODUCTION:
+        if not settings.WINDOWS_PACKAGE_SIGNER_THUMBPRINT:
+            return False
+        if device.company_id != settings.WINDOWS_STANDALONE_COMPANY_ID and not windows_package_enabled(device):
+            return False
+
+    seats = getattr(device, "update_seats", None)
+    if seats is None:
+        seats = active_seats().filter(endpoint_device=device, license__company_id=device.company_id)
+    mac = normalized_mac(device.mac_address)
+    return mac is not None and any(
+        seat.license.company_id == device.company_id
+        and normalized_mac(seat.mac_address) == mac
+        and seat.license.is_valid()
+        for seat in seats
+    )
+
+
+def unavailable_reason(device):
+    if "windows" not in (device.os or "").lower():
+        return "Managed updates require Windows"
+    if not device.company_id or not device.agent_token_digest:
+        return "Authenticated agent enrollment required"
+    status = getattr(device, "status", None)
+    try:
+        running = updates.version(status.agent_version if status else "")
+    except ValueError:
+        return "Agent version has not reported"
+    if running < updates.version(updates.LEGACY):
+        return "Agent must be upgraded locally"
+    if running == updates.version(updates.LEGACY) and not windows_package_enabled(device):
+        return "Compatibility bridge requires an approved Windows pilot device"
+    if not managed_updates_allowed(device):
+        return "No eligible Windows license activation"
+    return ""
+
+
+def legacy_device_rows(company, devices):
+    # Some registrations predate the canonical device link. Keep them visible
+    # by their registered MAC, with the last reported version where available.
+    seen = {normalized_mac(device.mac_address) or device.mac_address for device in devices}
+    seats = list(active_seats().filter(
+        license__company=company, endpoint_device__isnull=True,
+    ).select_related("endpoint__endpoint_device").order_by("-pk"))
+    statuses = {row.mac_address: row for row in EndpointStatus.objects.filter(
+        endpoint_device__isnull=True, mac_address__in=[seat.mac_address for seat in seats],
+    )}
+    for seat in seats:
+        mac = normalized_mac(seat.mac_address) or seat.mac_address
+        if mac in seen:
+            continue
+        linked = seat.endpoint.endpoint_device if seat.endpoint else None
+        if linked and (not linked.is_active or linked.company_id not in (None, company.pk)):
+            continue
+        seen.add(mac)
+        status = seat.endpoint or statuses.get(seat.mac_address)
+        yield {
+            "id": f"seat-{seat.pk}", "hostname": status.hostname if status and status.hostname else mac,
+            "installed": status.agent_version if status else "", "verified": None, "pilot": False,
+            "last_check": None, "last_success": None, "assignment": None, "updatable": False,
+            "unavailable_reason": "Authenticated agent enrollment required",
+        }
 
 
 def export_release(item):
@@ -185,7 +268,7 @@ def dashboard_state(request, company):
     fields = ("automatic", "paused", "channel", "interval_seconds", "jitter_seconds",
               "window_start", "window_end", "pilot_release_id", "stable_release_id")
     payload["policy"] = {key: getattr(policy, key) for key in fields}
-    devices = list(eligible(company).select_related("status"))
+    devices = list(registered_devices(company))
     states = WindowsUpdateStatus.objects.in_bulk([d.pk for d in devices], field_name="device_id")
     assignments = WindowsUpdateAssignment.objects.filter(
         company=company, device__in=devices,
@@ -196,19 +279,22 @@ def dashboard_state(request, company):
         if item.verified_at:
             successes.setdefault(item.device_id, item.verified_at)
     for device in devices:
-        if not windows_package_enabled(device):
-            continue
+        reason = unavailable_reason(device)
+        status = getattr(device, "status", None)
         state = states.get(device.pk)
         item = latest.get(device.pk)
         payload["devices"].append({
             "id": str(device.pk), "hostname": device.hostname,
-            "installed": (state.installed_version if state else "") or device.status.agent_version,
+            "installed": (status.agent_version if status else "") or (state.installed_version if state else ""),
             "verified": state.verified_version if state else None,
             "pilot": bool(state and state.pilot),
             "last_check": state.checked_at if state else None,
             "last_success": successes.get(device.pk),
+            "updatable": not reason, "unavailable_reason": reason,
             "assignment": export_assignment(item, list(item.attempts.all())) if item else None,
         })
+    payload["devices"].extend(legacy_device_rows(company, devices))
+    payload["devices"].sort(key=lambda row: row["hostname"].casefold())
     payload["events"] = list(WindowsUpdateEvent.objects.filter(company=company)
         .order_by("-pk").values("kind", "created_at", "assignment_id", "actor_id", "detail")[:100])
     return payload
@@ -256,11 +342,11 @@ def assign_devices(company, actor, data):
         or any(not isinstance(item, str) for item in selected)
     ):
         raise ValueError("Select eligible endpoints")
-    query = eligible(company).select_for_update(of=("self",)).select_related("status").order_by("pk")
+    query = registered_devices(company).select_for_update(of=("self",)).order_by("pk")
     if data.get("all") is not True:
         selected = {UUID(item) for item in selected}
         query = query.filter(pk__in=selected)
-    devices = [device for device in query if windows_package_enabled(device)]
+    devices = [device for device in query if not unavailable_reason(device)]
     if data.get("all") is not True and len(devices) != len(set(selected)):
         raise ValueError("One or more selected endpoints is unavailable")
     policy = WindowsUpdatePolicy.objects.filter(company=company).first()
