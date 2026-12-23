@@ -23,9 +23,13 @@ it("displays an unverified target and assigns only the selected device", async (
     },
     devices: [{
       id: "device-fixture", hostname: "Lab PC", installed: "2.1.4", verified: "2.1.3", pilot: false,
-      last_check: null, last_success: null,
+      last_check: null, last_success: null, updatable: true, unavailable_reason: "",
       assignment: { id: 1, target: "2.1.4", previous: "2.1.3", state: "installing", operation: "update",
         reason: "", retry_count: 0, verified_at: null },
+    }, {
+      id: "older-device", hostname: "Legacy PC", installed: "2.1.1", verified: null, pilot: false,
+      last_check: null, last_success: null, updatable: false, unavailable_reason: "Agent must be upgraded locally",
+      assignment: null,
     }],
     events: [],
   };
@@ -35,6 +39,12 @@ it("displays an unverified target and assigns only the selected device", async (
   expect(await screen.findByText("0 of 1 verified")).toBeInTheDocument();
   const row = screen.getByRole("row", { name: /Lab PC/ });
   expect(within(row).getByText("installing")).toBeInTheDocument();
+  expect(screen.getByText("1 of 2 eligible for managed updates")).toBeInTheDocument();
+  const legacy = within(screen.getByRole("row", { name: /Legacy PC/ }));
+  expect(legacy.getByText("2.1.1")).toBeInTheDocument();
+  expect(legacy.getByText("Agent must be upgraded locally")).toBeInTheDocument();
+  expect(legacy.getByRole("checkbox")).toBeDisabled();
+  expect(legacy.getByRole("button", { name: "Update now" })).toBeDisabled();
   expect(screen.queryByRole("button", { name: "Publish release" })).toBeNull();
   fireEvent.click(screen.getByRole("checkbox", { name: "Select Lab PC" }));
   fireEvent.click(screen.getByRole("button", { name: "Update selected" }));

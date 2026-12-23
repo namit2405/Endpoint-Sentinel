@@ -96,6 +96,65 @@ class WindowsUpdateProtocolTests(TestCase):
         self.policy.refresh_from_db()
         self.assertFalse(self.policy.automatic)
 
+    def test_production_fleet_updates_extend_beyond_the_original_allowlist(self):
+        with override_settings(
+            ENDPOINT_SENTINEL_PRODUCTION=True, WINDOWS_PACKAGE_SIGNER_THUMBPRINT="A" * 40,
+            WINDOWS_STANDALONE_COMPANY_ID=self.company.pk, WINDOWS_ROLLOUT_COMPANY_ID=self.company.pk,
+            WINDOWS_ROLLOUT_ACTIVATIONS={}, WINDOWS_PILOT_DEVICE_ID="",
+        ):
+            modern = [
+                self.endpoint(self.company, f"02:11:22:33:44:{index:02X}", f"WINDOWS-{index}")
+                for index in range(1, 7)
+            ]
+            modern_ids = [device.pk for device, _ in modern]
+            EndpointStatus.objects.filter(endpoint_device_id__in=modern_ids).update(agent_version="2.1.6")
+            linux, _ = self.endpoint(self.company, "02:11:22:33:44:70", "LINUX")
+            linux.os = "Linux"
+            linux.save(update_fields=["os"])
+            old_status = EndpointStatus.objects.create(
+                hostname="UNLINKED", mac_address="02:11:22:33:44:71",
+                os="Windows", agent_version="2.1.1", last_seen=now(),
+            )
+            LicenseDeviceRecord.objects.create(
+                license=self.seat.license, endpoint=old_status, mac_address=old_status.mac_address,
+            )
+            self.policy.stable_release = self.release("2.1.7")
+            self.policy.save()
+
+            rows = {row["hostname"]: row for row in self.client.get(DASHBOARD, **self.owner).json()["devices"]}
+            self.assertEqual(len(rows), 9)
+            self.assertNotIn(self.remote.hostname, rows)
+            self.assertEqual(rows["UNLINKED"]["installed"], "2.1.1")
+            self.assertFalse(rows["UNLINKED"]["updatable"])
+            self.assertFalse(rows["LINUX"]["updatable"])
+            self.assertFalse(rows["FIXTURE"]["updatable"])
+            self.assertEqual(sum(row["updatable"] for row in rows.values()), 6)
+
+            for selected in (modern_ids[:1], modern_ids[1:3]):
+                result = self.post(DASHBOARD, {
+                    "action": "deploy", "channel": "stable", "devices": list(map(str, selected)),
+                }, self.owner)
+                self.assertEqual(result.status_code, 200, result.content)
+            first, first_seat = modern[0]
+            response = self.post(UPDATE, {"action": "check"}, self.agent("2.1.6", first.mac_address))
+            self.assertEqual(response.json()["offer"]["package"]["version"], "2.1.7")
+
+            self.policy.automatic = True
+            self.policy.save(update_fields=["automatic"])
+            auto, _ = modern[3]
+            response = self.post(UPDATE, {"action": "check"}, self.agent("2.1.6", auto.mac_address))
+            self.assertEqual(response.json()["offer"]["package"]["version"], "2.1.7")
+            excluded, excluded_seat = modern[4]
+            excluded_seat.deactivated_at = now()
+            excluded_seat.save(update_fields=["deactivated_at"])
+            self.assertEqual(self.post(UPDATE, {"action": "check"},
+                                       self.agent("2.1.6", excluded.mac_address)).status_code, 401)
+            result = self.post(DASHBOARD, {"action": "deploy", "channel": "stable", "all": True}, self.owner)
+            self.assertEqual(result.status_code, 200, result.content)
+            self.assertEqual(set(WindowsUpdateAssignment.objects.values_list("device_id", flat=True)),
+                             set(modern_ids) - {excluded.pk})
+            self.assertEqual(LicenseDeviceRecord.objects.get(pk=first_seat.pk).endpoint_device_id, first.pk)
+
     def test_bridge_offline_assignment_and_versioned_automatic_followup(self):
         self.policy.pilot_release = self.release("2.1.3")
         self.policy.stable_release = self.release("2.1.4")

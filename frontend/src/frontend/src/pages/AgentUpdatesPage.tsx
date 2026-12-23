@@ -16,6 +16,7 @@ type Assignment = {
 type Device = {
   id: string; hostname: string; installed: string; verified: string | null;
   last_check: string | null; last_success: string | null; pilot: boolean; assignment: Assignment | null;
+  updatable: boolean; unavailable_reason: string;
 };
 type EnabledAgentUpdates = {
   enabled: true; can_publish: boolean; backend_version: string;
@@ -124,8 +125,11 @@ export default function AgentUpdatesPage() {
     } finally { setBusy(false); }
   }
 
+  const eligibleDevices = state?.enabled ? state.devices.filter((device) => device.updatable) : [];
+  const eligibleSelection = eligibleDevices.filter((device) => selected.includes(device.id)).map((device) => device.id);
+
   function batch(action: string, options: Record<string, unknown> = {}) {
-    void submit({ action, channel, devices: selected, ...options });
+    void submit({ action, channel, devices: eligibleSelection, ...options });
   }
 
   if (state?.enabled === false) {
@@ -157,19 +161,22 @@ export default function AgentUpdatesPage() {
             <PolicyForm policy={state.policy} releases={state.releases} disabled={busy} submit={submit} />
           </section>
           <section className="space-y-3">
-            <h2 className="text-base font-semibold">Endpoints</h2>
+            <div>
+              <h2 className="text-base font-semibold">Endpoints</h2>
+              <p className="text-muted-foreground">{eligibleDevices.length} of {state.devices.length} eligible for managed updates</p>
+            </div>
             <div className="flex flex-wrap items-center gap-2">
               <label>Deployment channel <select className={control} value={channel} onChange={(event) => setChannel(event.target.value as Channel)}>
                 <option value="stable">Stable</option><option value="pilot">Pilot</option>
               </select></label>
-              <Button disabled={busy || !selected.length} onClick={() => batch("deploy")}>Update selected</Button>
-              <Button disabled={busy || channel === "pilot"} variant="outline" onClick={() => {
+              <Button disabled={busy || !eligibleSelection.length} onClick={() => batch("deploy")}>Update selected</Button>
+              <Button disabled={busy || channel === "pilot" || !eligibleDevices.length} variant="outline" onClick={() => {
                 if (window.confirm("Queue the configured Stable release for all eligible endpoints?")) batch("deploy", { all: true });
               }}>Update all eligible</Button>
-              <Button disabled={busy || !selected.length} variant="outline" onClick={() => batch("retry")}>Retry failed</Button>
-              <Button disabled={busy || !selected.length} variant="outline" onClick={() => batch("pilot", { pilot: true })}>Add to Pilot</Button>
-              <Button disabled={busy || !selected.length} variant="outline" onClick={() => batch("pilot", { pilot: false })}>Remove from Pilot</Button>
-              <Button disabled={busy || !selected.length} variant="outline" onClick={() => {
+              <Button disabled={busy || !eligibleSelection.length} variant="outline" onClick={() => batch("retry")}>Retry failed</Button>
+              <Button disabled={busy || !eligibleSelection.length} variant="outline" onClick={() => batch("pilot", { pilot: true })}>Add to Pilot</Button>
+              <Button disabled={busy || !eligibleSelection.length} variant="outline" onClick={() => batch("pilot", { pilot: false })}>Remove from Pilot</Button>
+              <Button disabled={busy || !eligibleSelection.length} variant="outline" onClick={() => {
                 if (window.confirm("Queue the prior approved release for the selected endpoints?")) batch("rollback");
               }}>Rollback selected</Button>
             </div>
@@ -181,16 +188,20 @@ export default function AgentUpdatesPage() {
                 <tbody>{state.devices.map((device) => (
                   <tr className="border-t" key={device.id}>
                     <td className="p-2"><input type="checkbox" aria-label={"Select " + device.hostname}
-                      checked={selected.includes(device.id)} onChange={(event) => {
+                      disabled={!device.updatable} checked={device.updatable && selected.includes(device.id)} onChange={(event) => {
                         const checked = event.target.checked;
                         setSelected((current) => checked ? [...current, device.id] : current.filter((id) => id !== device.id));
                       }} /></td>
-                    {[device.hostname + (device.pilot ? " (Pilot)" : ""), device.installed, device.verified,
+                    <td className="p-2">
+                      {device.hostname}{device.pilot && " (Pilot)"}
+                      {!device.updatable && <p className="text-xs text-muted-foreground">{device.unavailable_reason}</p>}
+                    </td>
+                    {[device.installed || null, device.verified,
                       device.assignment?.target, device.assignment?.previous, displayDate(device.last_check),
                       displayDate(device.last_success), device.assignment?.state, device.assignment?.reason,
                       device.assignment?.retry_count].map((value, index) =>
                       <td className="p-2" key={index}>{value ?? "—"}</td>)}
-                    <td className="p-2"><Button size="sm" variant="outline" disabled={busy} onClick={() =>
+                    <td className="p-2"><Button size="sm" variant="outline" disabled={busy || !device.updatable} onClick={() =>
                       batch("deploy", { devices: [device.id] })}>Update now</Button></td>
                   </tr>
                 ))}</tbody>
