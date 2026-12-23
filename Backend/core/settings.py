@@ -256,6 +256,13 @@ WINDOWS_STANDALONE_COMPANY_ID = config(
         ENDPOINT_SENTINEL_PRODUCTION and AGENT_PUBLIC_ORIGIN.rstrip("/") == "https://47.21.197.149"
     ) else 0,
 )
+# Sound Around temporarily opted out for this exact signed installer batch.
+# Set WINDOWS_BATCH_APPROVAL_EXEMPT_DIGEST to an empty value to restore approval.
+WINDOWS_BATCH_APPROVAL_EXEMPT_DIGEST = config(
+    "WINDOWS_BATCH_APPROVAL_EXEMPT_DIGEST",
+    default="7c0df41d3dd77d001f48ca81c1f97b1136c7407dc18fa41a9458e8925300c190"
+    if ENDPOINT_SENTINEL_PRODUCTION and AGENT_PUBLIC_ORIGIN.rstrip("/") == "https://47.21.197.149" else "",
+).strip().lower()
 WINDOWS_ROLLOUT_ACTIVATIONS = config("WINDOWS_ROLLOUT_ACTIVATIONS", default="{}", cast=json.loads)
 WINDOWS_AGENT_UPDATES_ENABLED = config("WINDOWS_AGENT_UPDATES_ENABLED", default=False, cast=bool)
 WINDOWS_SECURITY_PATCH_GRACE_DAYS = config("WINDOWS_SECURITY_PATCH_GRACE_DAYS", default=14, cast=int)

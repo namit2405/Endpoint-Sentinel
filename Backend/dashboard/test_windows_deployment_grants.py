@@ -128,6 +128,40 @@ class WindowsDeploymentGrantTests(TestCase):
         self.assertEqual(LicenseDeviceRecord.objects.count(), 2)
         self.assertTrue(windows_bootstrap_enabled(EndpointDevice.objects.get(mac_address=self.mac)))
 
+    def test_batch_approval_exception_preserves_batch_and_license_limits_and_replay(self):
+        authorization = "esb_" + "d" * 43
+        batch = WindowsDeploymentBatch.objects.create(
+            license=self.license, device_limit=2, token_digest=token_digest(authorization),
+        )
+        other_authorization = "esb_" + "e" * 43
+        WindowsDeploymentBatch.objects.create(
+            license=self.license, device_limit=2, token_digest=token_digest(other_authorization),
+        )
+        second_mac = "02:13:14:15:16:18"
+        with override_settings(WINDOWS_BATCH_APPROVAL_EXEMPT_DIGEST=batch.token_digest):
+            self.assertEqual(self.enroll(other_authorization).status_code, 401)
+            self.assertEqual(self.enroll(authorization).status_code, 200)
+            self.assertEqual(self.enroll(authorization).status_code, 200)
+            self.assertEqual(self.enroll(authorization, device_token="c" * 43).status_code, 409)
+            self.assertEqual(self.enroll(authorization, mac_address=second_mac).status_code, 409)
+            self.assertEqual(LicenseDeviceRecord.objects.count(), 1)
+            self.license.device_limit = 3
+            self.license.save(update_fields=["device_limit"])
+            self.assertEqual(self.enroll(authorization, mac_address=second_mac).status_code, 200)
+            third_mac = "02:13:14:15:16:19"
+            self.assertEqual(self.enroll(authorization, mac_address=third_mac).status_code, 409)
+            batch.revoked_at = now()
+            batch.save(update_fields=["revoked_at"])
+            self.assertEqual(self.enroll(authorization).status_code, 401)
+            batch.revoked_at = None
+            batch.device_limit = 3
+            batch.save(update_fields=["revoked_at", "device_limit"])
+
+        self.assertEqual(self.enroll(authorization).status_code, 200)
+        self.assertEqual(self.enroll(authorization, mac_address=third_mac).status_code, 401)
+        self.assertEqual(batch.windowsdeploymentgrant_set.filter(activation__isnull=False).count(), 2)
+        self.assertEqual(LicenseDeviceRecord.objects.count(), 2)
+
     def test_expired_and_revoked_approvals_do_not_consume_seats(self):
         authorization = "esb_" + "d" * 43
         batch = WindowsDeploymentBatch.objects.create(
