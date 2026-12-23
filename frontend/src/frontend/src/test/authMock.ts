@@ -85,7 +85,7 @@ export function fleetFixture() {
         s3_object_key: "Linux/" + hostname + "/audit.html",
         cpu: "8 cores", cpu_model: "Intel Xeon E5-2680 v4", ram: "32 GB", architecture: "x86_64",
         disk_percent: 41 + index, firewall_enabled: firewall, antivirus_installed: true,
-        encryption_enabled: true, secure_boot_enabled: true, tpm_present: true, pass_max_days: 90,
+        encryption_enabled: index !== 2, secure_boot_enabled: index !== 2, tpm_present: index !== 2, pass_max_days: 90,
         pending_updates: ({ 1: 24, 2: 31, 5: 42 } as Record<number, number>)[index] ?? 0,
         risk_score: index === 5 ? 97 : index === 2 ? 88 : index === 4 ? 55 : index === 8 ? 3 : 15 + index,
         risk_level: [2, 5, 7].includes(index) ? "high" : index === 4 ? "warning" : "low",
