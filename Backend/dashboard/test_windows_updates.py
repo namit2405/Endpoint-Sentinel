@@ -102,15 +102,23 @@ class WindowsUpdateProtocolTests(TestCase):
         url = "/api/agent/windows/egress/"
         self.assertEqual(self.client.get(url).status_code, 401)
         headers = self.agent("2.1.8")
-        for peer, forwarded, expected in (
-            ("1.1.1.1", "8.8.8.8", "1.1.1.1"),
-            ("172.20.0.1", "2606:4700:4700::1111", "2606:4700:4700::1111"),
-            ("172.20.0.1", "192.168.1.116", None),
-            ("172.20.0.1", "8.8.8.8, 1.1.1.1", None),
-            ("172.20.0.2", "8.8.8.8", None),
+        for peer, nginx_peer, forwarded, expected in (
+            ("1.1.1.1", "172.20.0.1", "8.8.8.8", "1.1.1.1"),
+            ("172.20.0.1", "", "2606:4700:4700::1111", "2606:4700:4700::1111"),
+            ("172.20.0.1", "", "192.168.1.116", None),
+            ("172.20.0.1", "", "8.8.8.8, 1.1.1.1", None),
+            ("172.20.0.2", "172.20.0.1", "8.8.8.8", None),
+            ("127.0.0.1", "172.20.0.1", "8.8.8.8", "8.8.8.8"),
+            ("127.0.0.1", "172.20.0.1", "192.168.1.116", None),
+            ("127.0.0.1", "172.20.0.2", "8.8.8.8", None),
+            ("127.0.0.1", "8.8.8.8", "1.1.1.1", None),
+            ("127.0.0.1", "172.20.0.1, 8.8.8.8", "8.8.8.8", None),
+            ("127.0.0.1", "", "8.8.8.8", None),
         ):
-            with self.subTest(peer=peer, forwarded=forwarded):
-                response = self.client.get(url, REMOTE_ADDR=peer, HTTP_X_AGENT_EGRESS_IP=forwarded, **headers)
+            with self.subTest(peer=peer, nginx_peer=nginx_peer, forwarded=forwarded):
+                response = self.client.get(
+                    url, REMOTE_ADDR=peer, HTTP_X_REAL_IP=nginx_peer, HTTP_X_AGENT_EGRESS_IP=forwarded, **headers,
+                )
                 self.assertEqual(response.json(), {"address": expected})
 
     def test_geoip_enrichment_uses_local_database_and_reports_accuracy_radius(self):

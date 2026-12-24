@@ -27,6 +27,12 @@ def observed_egress(request):
     try:
         peer = ipaddress.ip_address(request.META.get("REMOTE_ADDR", ""))
         trusted = [ipaddress.ip_network(cidr) for cidr in settings.AGENT_EGRESS_TRUSTED_PROXY_CIDRS]
+        if peer.is_loopback:
+            # Gunicorn is bound to loopback. Container Nginx overwrites X-Real-IP
+            # with the address of its own TCP peer on every API request.
+            peer = ipaddress.ip_address(request.META.get("HTTP_X_REAL_IP", ""))
+            if peer.is_loopback or not any(peer in network for network in trusted):
+                return None
     except ValueError:
         return None
 
