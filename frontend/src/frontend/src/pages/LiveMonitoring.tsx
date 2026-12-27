@@ -192,12 +192,23 @@ const SORT_COLUMNS: Array<{ key: SortKey; label: string }> = [
   { key: "disk", label: "Disk" },
 ];
 
+function endpointLocation(endpoint: EndpointStatus) {
+  if (endpoint.location) return { label: endpoint.location, estimated: false };
+  for (const entry of [endpoint.public_egress?.ipv4, endpoint.public_egress?.ipv6]) {
+    const location = entry?.location;
+    if (!location) continue;
+    const label = [...new Set([location.city, location.region, location.country].filter(Boolean))].join(", ");
+    if (label) return { label, estimated: true };
+  }
+  return { label: null, estimated: false };
+}
+
 function sortValue(e: EndpointStatus, key: SortKey): string | number | null {
   switch (key) {
     case "hostname":
       return e.hostname;
     case "location":
-      return e.location ?? "";
+      return endpointLocation(e).label ?? "";
     case "cpu":
       return displayedHealthReadings(e).cpu_percent;
     case "memory":
@@ -596,6 +607,7 @@ export default function LiveMonitoring() {
                         const status = connectionStatus(e.last_seen);
                         const readings = displayedHealthReadings(e);
                         const report = offlineHealthReport(e);
+                        const location = endpointLocation(e);
                         return (
                           <TableRow
                             key={e.mac_address}
@@ -618,7 +630,8 @@ export default function LiveMonitoring() {
                               </span>
                             </TableCell>
                             <TableCell className="text-muted-foreground">
-                              {e.location ?? "Not set"}
+                              {location.label ?? "Not set"}
+                              {location.estimated && <span className="ml-1 text-xs">(IP estimate)</span>}
                             </TableCell>
                             <TableCell>
                               <MetricCell value={readings.cpu_percent} stale={isStaleReading(e, "cpu_percent")} />

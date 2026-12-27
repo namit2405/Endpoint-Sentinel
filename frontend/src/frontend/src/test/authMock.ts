@@ -33,6 +33,13 @@ export function fleetFixture() {
     return {
       hostname, os,
       ...(index === 0 ? { location: "Main Office" } : index === 5 ? { location: "Warehouse" } : {}),
+      ...([0, 1].includes(index) ? { public_egress: {
+        observed_at: new Date(now - 20_000).toISOString(),
+        ipv4: { address: "192.0.2.50", ptr: null },
+        ipv6: { address: "2001:db8::50", ptr: null, location: {
+          city: "Fixture City", region: "Fixture Region", country: "Fixture Country", accuracy_radius_km: 75,
+        } },
+      } } : {}),
       mac_address: "00:1A:2B:3C:4D:" + (index + 1).toString(16).toUpperCase().padStart(2, "0"),
       ip_address: "10.0.1." + (index + 11), last_seen: new Date(now - age).toISOString(),
       last_health_check: new Date(now - 20_000).toISOString(),
