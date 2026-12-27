@@ -73,7 +73,11 @@ describe("Live Monitoring page", () => {
     // Seeded hostnames appear in the table.
     expect(screen.getByText("srv-web-01")).toBeInTheDocument();
     expect(screen.getByText("ws-legacy-03")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Sort by Location/ })).toBeInTheDocument();
+    expect(within(screen.getByRole("row", { name: "View details for srv-web-01" })).getByText("Main Office")).toBeInTheDocument();
+    expect(within(screen.getByRole("row", { name: "View details for srv-db-02" })).getByText("Not set")).toBeInTheDocument();
     const offline = within(screen.getByRole("row", { name: "View details for ws-legacy-03" }));
+    expect(offline.getByText("Warehouse")).toBeInTheDocument();
     expect(offline.getByText("Last reported data")).toBeInTheDocument();
     expect(offline.getByText("0%")).toBeInTheDocument();
     expect(offline.getByText("46%")).toBeInTheDocument();

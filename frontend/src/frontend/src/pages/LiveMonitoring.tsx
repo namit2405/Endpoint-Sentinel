@@ -181,11 +181,12 @@ function KpiSkeleton() {
   );
 }
 
-type SortKey = "hostname" | "cpu" | "memory" | "disk";
+type SortKey = "hostname" | "location" | "cpu" | "memory" | "disk";
 type SortDir = "asc" | "desc";
 
 const SORT_COLUMNS: Array<{ key: SortKey; label: string }> = [
   { key: "hostname", label: "Hostname" },
+  { key: "location", label: "Location" },
   { key: "cpu", label: "CPU" },
   { key: "memory", label: "Memory" },
   { key: "disk", label: "Disk" },
@@ -195,6 +196,8 @@ function sortValue(e: EndpointStatus, key: SortKey): string | number | null {
   switch (key) {
     case "hostname":
       return e.hostname;
+    case "location":
+      return e.location ?? "";
     case "cpu":
       return displayedHealthReadings(e).cpu_percent;
     case "memory":
@@ -583,7 +586,7 @@ export default function LiveMonitoring() {
                     ? Array.from({ length: 6 }, (_, i) => `skeleton-${i}`).map(
                         (id) => (
                           <TableRow key={id}>
-                            <TableCell colSpan={6}>
+                            <TableCell colSpan={SORT_COLUMNS.length + 2}>
                               <Skeleton className="h-8 w-full" />
                             </TableCell>
                           </TableRow>
@@ -613,6 +616,9 @@ export default function LiveMonitoring() {
                               <span className="font-mono text-sm font-semibold text-foreground">
                                 {e.hostname}
                               </span>
+                            </TableCell>
+                            <TableCell className="text-muted-foreground">
+                              {e.location ?? "Not set"}
                             </TableCell>
                             <TableCell>
                               <MetricCell value={readings.cpu_percent} stale={isStaleReading(e, "cpu_percent")} />

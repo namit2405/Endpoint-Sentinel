@@ -284,6 +284,14 @@ class ReadinessWorkflowTests(TestCase):
         self.assertTrue(EndpointReport.objects.filter(pk=report.pk).exists())
         self.assertTrue(LicenseDeviceRecord.objects.filter(pk=self.activation.pk).exists())
 
+    def test_endpoint_location_is_optional_and_scoped_to_owner(self):
+        path = "/api/endpoints/status/"
+        self.assertIsNone(self.client.get(path, **self.owner).json()["endpoints"][0]["location"])
+        self.device.location = "Main Office"
+        self.device.save(update_fields=["location"])
+        self.assertEqual(self.client.get(path, **self.owner).json()["endpoints"][0]["location"], "Main Office")
+        self.assertEqual(self.client.get(path, **self.outsider).json()["endpoints"], [])
+
     def test_endpoint_status_distinguishes_missing_or_revoked_token_from_empty_scope(self):
         path = "/api/endpoints/status/"
         missing = self.client.get(path, HTTP_X_ACCOUNT_TYPE="company")
@@ -363,7 +371,8 @@ class TelemetryMigrationTests(TransactionTestCase):
         grants = ("dashboard", "0029_windows_deployment_grants")
         batches = ("dashboard", "0030_windows_deployment_batches")
         executor = MigrationExecutor(connection)
-        self.addCleanup(lambda: MigrationExecutor(connection).migrate([batches]))
+        location = ("dashboard", "0031_endpointdevice_location")
+        self.addCleanup(lambda: MigrationExecutor(connection).migrate([location]))
         executor.migrate([previous])
         old_apps = executor.loader.project_state([previous]).apps
 
@@ -421,7 +430,13 @@ class TelemetryMigrationTests(TransactionTestCase):
         call_command("migrate_release", expected_database=database, release="0030", apply=True, stdout=StringIO())
         executor = MigrationExecutor(connection)
         self.assertIn(batches, executor.loader.applied_migrations)
+        call_command("migrate_release", expected_database=database, release="0031", stdout=StringIO())
+        self.assertNotIn(location, MigrationExecutor(connection).loader.applied_migrations)
+        call_command("migrate_release", expected_database=database, release="0031", apply=True, stdout=StringIO())
+        executor = MigrationExecutor(connection)
+        self.assertIn(location, executor.loader.applied_migrations)
         migrated_apps = executor.loader.project_state().apps
+        self.assertIsNone(migrated_apps.get_model("dashboard", "EndpointDevice").objects.get(pk=device.pk).location)
         for (name, pk), before in snapshots.items():
             migrated = migrated_apps.get_model("dashboard", name)
             after = migrated.objects.filter(pk=pk).values(*before).get()

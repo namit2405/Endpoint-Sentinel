@@ -135,6 +135,7 @@ class EndpointDevice(models.Model):
     agent_token_digest = models.CharField(max_length=64, blank=True, null=True)
     agent_enforced_at = models.DateTimeField(null=True, blank=True)
     hostname = models.CharField(max_length=255)
+    location = models.CharField(max_length=120, blank=True, null=True)
     ip_address = models.GenericIPAddressField(null=True, blank=True)
     os = models.CharField(max_length=255, null=True, blank=True)
     DEVICE_TYPE_CHOICES = [('physical', 'Physical'), ('vm', 'Virtual Machine'), ('container', 'Container')]

@@ -28,6 +28,11 @@ case "$operation" in
         migration_from=0029_windows_deployment_grants
         migration_to=0030_windows_deployment_batches
         ;;
+    migrate-0031)
+        migration_release=0031
+        migration_from=0030_windows_deployment_batches
+        migration_to=0031_endpointdevice_location
+        ;;
     *) echo 'Unexpected release operation.' >&2; exit 2 ;;
 esac
 [[ "$target" =~ $digest_pattern ]] ||

@@ -12,9 +12,10 @@ FRESHNESS_TARGET = ("dashboard", "0027_endpoint_measurement_freshness")
 UPDATES_TARGET = ("dashboard", "0028_windows_agent_updates")
 GRANTS_TARGET = ("dashboard", "0029_windows_deployment_grants")
 BATCHES_TARGET = ("dashboard", "0030_windows_deployment_batches")
+LOCATION_TARGET = ("dashboard", "0031_endpointdevice_location")
 RELEASES = {
     "0026": TARGET, "0027": FRESHNESS_TARGET, "0028": UPDATES_TARGET,
-    "0029": GRANTS_TARGET, "0030": BATCHES_TARGET,
+    "0029": GRANTS_TARGET, "0030": BATCHES_TARGET, "0031": LOCATION_TARGET,
 }
 
 

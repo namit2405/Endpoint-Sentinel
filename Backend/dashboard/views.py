@@ -147,6 +147,7 @@ def endpoints_status(request):
         rows.append({
             "hostname": ep.hostname,
             "endpoint_device_id": str(ep.endpoint_device_id) if ep.endpoint_device_id else None,
+            "location": ep.endpoint_device.location if ep.endpoint_device_id else None,
             "mac_address": ep.mac_address or "N/A",
             "status": status,
             "os": ep.os,

@@ -41,6 +41,7 @@ export async function fetchEndpoints(
     const fresh = metricsState === "fresh";
     return {
       hostname: ep.hostname,
+      location: ep.location?.trim() || null,
       mac_address: ep.mac_address,
       ip_address: ep.ip_address ?? "",
       os: normalizeOS(ep.os),
