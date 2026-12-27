@@ -205,6 +205,7 @@ export interface EndpointNetwork {
 
 export interface EndpointStatus {
   hostname: string;
+  location?: string | null;
   mac_address: string;
   ip_address: string;
   os: OS;

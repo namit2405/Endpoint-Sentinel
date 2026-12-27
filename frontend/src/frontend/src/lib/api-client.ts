@@ -320,6 +320,7 @@ class APIClient {
     endpoints: Array<{
       id: number;
       hostname: string;
+      location?: string | null;
       mac_address: string;
       os: string;
       ip_address: string;

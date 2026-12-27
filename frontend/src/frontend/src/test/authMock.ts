@@ -32,6 +32,7 @@ export function fleetFixture() {
     ] : index === 1 ? [{ key: "updates", label: "24 pending security updates", points: 14 }] : [];
     return {
       hostname, os,
+      ...(index === 0 ? { location: "Main Office" } : index === 5 ? { location: "Warehouse" } : {}),
       mac_address: "00:1A:2B:3C:4D:" + (index + 1).toString(16).toUpperCase().padStart(2, "0"),
       ip_address: "10.0.1." + (index + 11), last_seen: new Date(now - age).toISOString(),
       last_health_check: new Date(now - 20_000).toISOString(),

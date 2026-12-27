@@ -42,15 +42,15 @@ class EndpointReportAdmin(admin.ModelAdmin):
 @admin.register(EndpointDevice)
 class EndpointDeviceAdmin(admin.ModelAdmin):
     list_display = (
-        "hostname", "mac_address", "ip_address", "os", "company",
+        "hostname", "location", "mac_address", "ip_address", "os", "company",
         "is_active", "created_at", "updated_at",
     )
     list_filter = ("is_active", "company", "os")
-    search_fields = ("hostname", "mac_address", "ip_address", "os", "company__name")
+    search_fields = ("hostname", "location", "mac_address", "ip_address", "os", "company__name")
     ordering = ("hostname",)
     readonly_fields = ("created_at", "updated_at", "deleted_at")
     fieldsets = (
-        ("Identity", {"fields": ("hostname", "mac_address", "ip_address", "os")}),
+        ("Identity", {"fields": ("hostname", "location", "mac_address", "ip_address", "os")}),
         ("Ownership", {"fields": ("company",)}),
         ("Lifecycle", {"fields": ("is_active", "deleted_at", "created_at", "updated_at")}),
     )
