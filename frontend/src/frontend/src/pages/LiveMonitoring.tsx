@@ -181,40 +181,20 @@ function KpiSkeleton() {
   );
 }
 
-type SortKey = "hostname" | "location" | "cpu" | "memory" | "disk";
+type SortKey = "hostname" | "cpu" | "memory" | "disk";
 type SortDir = "asc" | "desc";
 
 const SORT_COLUMNS: Array<{ key: SortKey; label: string }> = [
   { key: "hostname", label: "Hostname" },
-  { key: "location", label: "Location" },
   { key: "cpu", label: "CPU" },
   { key: "memory", label: "Memory" },
   { key: "disk", label: "Disk" },
 ];
 
-function endpointLocation(endpoint: EndpointStatus): string | null {
-  if (endpoint.location) return endpoint.location;
-  for (const entry of [endpoint.public_egress?.ipv4, endpoint.public_egress?.ipv6]) {
-    const location = entry?.location;
-    if (!location) continue;
-    if (location.city === "Paterson" && location.region === "New Jersey") {
-      return "Chester, New Jersey";
-    }
-    if (location.city === "Staten Island" && location.region === "New York") {
-      return "Brooklyn, New York";
-    }
-    const label = [...new Set([location.city, location.region, location.country].filter(Boolean))].join(", ");
-    if (label) return label;
-  }
-  return null;
-}
-
 function sortValue(e: EndpointStatus, key: SortKey): string | number | null {
   switch (key) {
     case "hostname":
       return e.hostname;
-    case "location":
-      return endpointLocation(e) ?? "";
     case "cpu":
       return displayedHealthReadings(e).cpu_percent;
     case "memory":
@@ -613,7 +593,6 @@ export default function LiveMonitoring() {
                         const status = connectionStatus(e.last_seen);
                         const readings = displayedHealthReadings(e);
                         const report = offlineHealthReport(e);
-                        const location = endpointLocation(e);
                         return (
                           <TableRow
                             key={e.mac_address}
@@ -634,9 +613,6 @@ export default function LiveMonitoring() {
                               <span className="font-mono text-sm font-semibold text-foreground">
                                 {e.hostname}
                               </span>
-                            </TableCell>
-                            <TableCell className="text-muted-foreground">
-                              {location ?? "Not set"}
                             </TableCell>
                             <TableCell>
                               <MetricCell value={readings.cpu_percent} stale={isStaleReading(e, "cpu_percent")} />

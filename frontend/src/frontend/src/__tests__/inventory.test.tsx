@@ -31,6 +31,7 @@ describe("Inventory page", () => {
     expect(screen.getByText("10.0.1.11")).toBeInTheDocument();
     const headings = screen.getAllByRole("columnheader").map((cell) => cell.textContent);
     expect(headings[headings.indexOf("IP") + 1]).toBe("Users");
+    expect(headings[headings.indexOf("Users") + 1]).toBe("Location");
     expect(headings).not.toContain("Updates");
     expect(screen.getByText("lab-console (Active)")).not.toHaveClass("text-green-700");
     expect(screen.getByText("lab-remote (Disconnected)")).not.toHaveClass("text-destructive");
@@ -42,6 +43,7 @@ describe("Inventory page", () => {
       .getByRole("link", { name: "srv-web-01" })
       .closest("tr");
     if (!endpointRow) throw new Error("Endpoint row was not rendered");
+    expect(within(endpointRow).getByText("Main Office")).toBeInTheDocument();
     const columnHeaders = screen
       .getAllByRole("columnheader")
       .map((header) => header.textContent?.trim());
@@ -56,6 +58,21 @@ describe("Inventory page", () => {
       0,
     );
     expect(screen.getAllByText("32 GB").length).toBeGreaterThan(0);
+  });
+
+  it("sorts assigned and estimated locations and displays unset locations", async () => {
+    const { navigateTo, user } = renderApp();
+    await navigateTo("Inventory");
+    const sortLocation = () => screen.findByRole("button", { name: /Sort by Location/ });
+    const knownLocations = () => screen.getAllByRole("cell", { name: /^(Brooklyn, New York|Chester, New Jersey|Main Office|Warehouse)$/ })
+      .map((cell) => cell.textContent);
+    const ascending = ["Brooklyn, New York", "Chester, New Jersey", "Main Office", "Warehouse"];
+
+    await user.click(await sortLocation());
+    expect(screen.getAllByRole("cell", { name: "Not set" }).length).toBeGreaterThan(0);
+    expect(knownLocations()).toEqual(ascending);
+    await user.click(await sortLocation());
+    expect(knownLocations()).toEqual([...ascending].reverse());
   });
 
   it("colors Security Health scores of 75 and above green", async () => {

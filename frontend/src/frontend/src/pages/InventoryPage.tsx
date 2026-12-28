@@ -53,7 +53,8 @@ import {
 } from "lucide-react";
 import { useMemo, useState } from "react";
 
-type SortKey = "risk" | "lastSeen" | "cpu" | "memory";
+type MetricSortKey = "risk" | "lastSeen" | "cpu" | "memory";
+type SortKey = MetricSortKey | "location";
 type SortDir = "asc" | "desc";
 
 interface Filters {
@@ -108,7 +109,24 @@ function matchesFilters(e: EndpointStatus, f: Filters): boolean {
   return true;
 }
 
-function sortValue(e: EndpointStatus, key: SortKey): number | null {
+function endpointLocation(endpoint: EndpointStatus): string | null {
+  if (endpoint.location) return endpoint.location;
+  for (const entry of [endpoint.public_egress?.ipv4, endpoint.public_egress?.ipv6]) {
+    const location = entry?.location;
+    if (!location) continue;
+    if (location.city === "Paterson" && location.region === "New Jersey") {
+      return "Chester, New Jersey";
+    }
+    if (location.city === "Staten Island" && location.region === "New York") {
+      return "Brooklyn, New York";
+    }
+    const label = [...new Set([location.city, location.region, location.country].filter(Boolean))].join(", ");
+    if (label) return label;
+  }
+  return null;
+}
+
+function sortValue(e: EndpointStatus, key: MetricSortKey): number | null {
   switch (key) {
     case "risk":
       return securityHealthScore(e);
@@ -361,6 +379,9 @@ export default function InventoryPage() {
     });
     const dir = sortDir === "asc" ? 1 : -1;
     return [...list].sort((a, b) => {
+      if (sortKey === "location") {
+        return (endpointLocation(a) ?? "").localeCompare(endpointLocation(b) ?? "") * dir;
+      }
       const va = sortValue(a, sortKey);
       const vb = sortValue(b, sortKey);
       if (va === null) return vb === null ? 0 : 1;
@@ -387,7 +408,7 @@ export default function InventoryPage() {
       setSortDir((d) => (d === "asc" ? "desc" : "asc"));
     } else {
       setSortKey(key);
-      setSortDir("desc");
+      setSortDir(key === "location" ? "asc" : "desc");
     }
   };
 
@@ -903,6 +924,7 @@ export default function InventoryPage() {
                 <TableHead className="text-center">Type</TableHead>
                 <TableHead className="text-center">IP</TableHead>
                 <TableHead className="text-center">Users</TableHead>
+                <SortHeader label="Location" sortableKey="location" className="text-center" />
                 <TableHead className="text-center">CPU</TableHead>
                 <TableHead className="text-center">RAM</TableHead>
                 <SortHeader
@@ -965,6 +987,9 @@ export default function InventoryPage() {
                       {e.ip_address}
                     </TableCell>
                     <TableCell><EndpointUsers endpoint={e} /></TableCell>
+                    <TableCell className="text-muted-foreground">
+                      {endpointLocation(e) ?? "Not set"}
+                    </TableCell>
                     <TableCell>
                       <span className="text-foreground">
                         {e.audit.hardware.cpuCores} cores
