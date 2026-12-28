@@ -15,6 +15,9 @@ from dashboard.models import License, WindowsDeploymentBatch, WindowsDeploymentG
 from dashboard.services.power import normalize_mac
 
 
+MAX_BATCH_DEVICES = 200
+
+
 class Command(BaseCommand):
     help = "Issue or revoke a device-bound grant or a limited enrollment batch."
 
@@ -95,8 +98,8 @@ class Command(BaseCommand):
             return
 
         if is_batch:
-            if not 1 <= options["devices"] <= 100 or not 1 <= options["hours"] <= 168:
-                raise CommandError("Use 1–100 devices and 1–168 hours, or explicitly request no expiry.")
+            if not 1 <= options["devices"] <= MAX_BATCH_DEVICES or not 1 <= options["hours"] <= 168:
+                raise CommandError(f"Use 1-{MAX_BATCH_DEVICES} devices and 1-168 hours, or explicitly request no expiry.")
             scope = {"device_limit": options["devices"]}
             expires = None if options["no_expiry"] else now() + timedelta(hours=options["hours"])
         else:

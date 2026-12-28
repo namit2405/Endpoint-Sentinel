@@ -204,13 +204,24 @@ class WindowsDeploymentGrantTests(TestCase):
             authorization = Path(directory) / "batch.json"
             call_command(
                 "windows_deployment_grant", "issue-batch", "--license-id", str(self.license.pk),
-                "--devices", "100", "--no-expiry", "--output", str(authorization), stdout=stdout,
+                "--devices", "200", "--no-expiry", "--output", str(authorization), stdout=stdout,
             )
             payload = json.loads(authorization.read_text(encoding="utf-8"))
         batch = WindowsDeploymentBatch.objects.get(pk=payload["id"])
-        self.assertEqual(batch.device_limit, 100)
+        self.assertEqual(batch.device_limit, 200)
         self.assertIsNone(batch.expires_at)
         self.assertEqual(batch.token_digest, token_digest(payload["grant"]))
         self.assertNotIn(payload["grant"], stdout.getvalue())
         call_command("windows_deployment_grant", "revoke-batch", str(batch.pk))
         self.assertEqual(self.enroll(payload["grant"]).status_code, 401)
+
+    def test_issuer_rejects_more_than_200_without_creating_a_grant_or_file(self):
+        with TemporaryDirectory() as directory:
+            authorization = Path(directory) / "batch.json"
+            with self.assertRaisesMessage(CommandError, "Use 1-200 devices"):
+                call_command(
+                    "windows_deployment_grant", "issue-batch", "--license-id", str(self.license.pk),
+                    "--devices", "201", "--no-expiry", "--output", str(authorization),
+                )
+            self.assertFalse(authorization.exists())
+        self.assertFalse(WindowsDeploymentBatch.objects.exists())
