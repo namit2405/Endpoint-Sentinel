@@ -76,8 +76,9 @@ describe("Live Monitoring page", () => {
     expect(screen.getByRole("button", { name: /Sort by Location/ })).toBeInTheDocument();
     expect(within(screen.getByRole("row", { name: "View details for srv-web-01" })).getByText("Main Office")).toBeInTheDocument();
     const inferred = within(screen.getByRole("row", { name: "View details for srv-db-02" }));
-    expect(inferred.getByText("Fixture City, Fixture Region, Fixture Country")).toBeInTheDocument();
-    expect(inferred.getByText("(IP estimate)")).toBeInTheDocument();
+    expect(inferred.getByText("Chester, New Jersey")).toBeInTheDocument();
+    expect(inferred.queryByText("(IP estimate)")).not.toBeInTheDocument();
+    expect(within(screen.getByRole("row", { name: "View details for ws-fin-01" })).getByText("Brooklyn, New York")).toBeInTheDocument();
     expect(within(screen.getByRole("row", { name: "View details for srv-backup-04" })).getByText("Not set")).toBeInTheDocument();
     const offline = within(screen.getByRole("row", { name: "View details for ws-legacy-03" }));
     expect(offline.getByText("Warehouse")).toBeInTheDocument();

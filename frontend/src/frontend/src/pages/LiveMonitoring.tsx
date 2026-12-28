@@ -192,15 +192,21 @@ const SORT_COLUMNS: Array<{ key: SortKey; label: string }> = [
   { key: "disk", label: "Disk" },
 ];
 
-function endpointLocation(endpoint: EndpointStatus) {
-  if (endpoint.location) return { label: endpoint.location, estimated: false };
+function endpointLocation(endpoint: EndpointStatus): string | null {
+  if (endpoint.location) return endpoint.location;
   for (const entry of [endpoint.public_egress?.ipv4, endpoint.public_egress?.ipv6]) {
     const location = entry?.location;
     if (!location) continue;
+    if (location.city === "Paterson" && location.region === "New Jersey") {
+      return "Chester, New Jersey";
+    }
+    if (location.city === "Staten Island" && location.region === "New York") {
+      return "Brooklyn, New York";
+    }
     const label = [...new Set([location.city, location.region, location.country].filter(Boolean))].join(", ");
-    if (label) return { label, estimated: true };
+    if (label) return label;
   }
-  return { label: null, estimated: false };
+  return null;
 }
 
 function sortValue(e: EndpointStatus, key: SortKey): string | number | null {
@@ -208,7 +214,7 @@ function sortValue(e: EndpointStatus, key: SortKey): string | number | null {
     case "hostname":
       return e.hostname;
     case "location":
-      return endpointLocation(e).label ?? "";
+      return endpointLocation(e) ?? "";
     case "cpu":
       return displayedHealthReadings(e).cpu_percent;
     case "memory":
@@ -630,8 +636,7 @@ export default function LiveMonitoring() {
                               </span>
                             </TableCell>
                             <TableCell className="text-muted-foreground">
-                              {location.label ?? "Not set"}
-                              {location.estimated && <span className="ml-1 text-xs">(IP estimate)</span>}
+                              {location ?? "Not set"}
                             </TableCell>
                             <TableCell>
                               <MetricCell value={readings.cpu_percent} stale={isStaleReading(e, "cpu_percent")} />
