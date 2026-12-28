@@ -73,6 +73,7 @@ urlpatterns = [
     path("api/agent/windows/confirm/", agent_enrollment.confirm_windows, name="api_windows_confirm"),
     path("api/devices/<uuid:device_id>/windows-auth/recover/", agent_enrollment.recover_windows, name="api_windows_recover"),
     path("api/agent/windows/enroll/", agent_enrollment.enroll_windows, name="api_windows_enroll"),
+    path("api/agent/macos/enroll/", agent_enrollment.enroll_macos, name="api_macos_enroll"),
     path("api/heartbeat/",                     views.heartbeat,                       name="api_heartbeat"),
     path("api/agent/heartbeat",                views.heartbeat,                       name="api_agent_heartbeat_compat"),
     path("api/agent/heartbeat/",               views.heartbeat,                       name="api_agent_heartbeat_compat_slash"),

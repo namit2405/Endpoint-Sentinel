@@ -10,8 +10,9 @@ from django.core.management.base import CommandError
 from django.test import RequestFactory, TestCase, override_settings
 from django.utils.timezone import now
 
+from .agent_enrollment import enroll_macos
 from .agent_telemetry import device_authorized, token_digest
-from .models import Company, EndpointDevice, License, LicenseDeviceRecord, WindowsDeploymentBatch, WindowsDeploymentGrant
+from .models import Company, EndpointDevice, EndpointStatus, License, LicenseDeviceRecord, WindowsDeploymentBatch, WindowsDeploymentGrant
 from .windows_package import windows_bootstrap_enabled, windows_package_enabled
 
 
@@ -56,6 +57,38 @@ class WindowsDeploymentGrantTests(TestCase):
             "--mac", mac or self.mac, stdout=StringIO(),
         )
         return batch.windowsdeploymentgrant_set.get(mac_address=mac or self.mac)
+
+    @override_settings(MACOS_STANDALONE_ENROLLMENT_ENABLED=True)
+    def test_macos_pilot_redeems_only_mac_grants_and_preserves_one_seat(self):
+        grant = "esm_" + "c" * 43
+        macos = WindowsDeploymentGrant.objects.create(
+            license=self.license, mac_address=self.mac, token_digest=token_digest(grant),
+            expires_at=now() + timedelta(minutes=30),
+        )
+        body = {"hostname": "CLEAN-MAC-LAB", "mac_address": self.mac, "device_token": self.token}
+        url = "/api/agent/macos/enroll/"
+        with override_settings(MACOS_STANDALONE_ENROLLMENT_ENABLED=False):
+            self.assertEqual(enroll_macos(RequestFactory().post(url)).status_code, 503)
+        self.assertEqual(self.enroll(grant).status_code, 401)
+        self.assertEqual(self.client.post(url, body, content_type="application/json",
+                                         HTTP_AUTHORIZATION="Bearer " + self.grant).status_code, 401)
+        for _ in range(2):
+            self.assertEqual(self.client.post(url, body, content_type="application/json",
+                                             HTTP_AUTHORIZATION="Bearer " + grant).status_code, 200)
+        device = EndpointDevice.objects.get()
+        self.assertEqual(device.os, "macOS")
+        self.assertIsNotNone(device.agent_enforced_at)
+        self.assertEqual(LicenseDeviceRecord.objects.count(), 1)
+        macos.refresh_from_db()
+        self.assertEqual(macos.activation.endpoint_device_id, device.pk)
+
+        stamp = now().isoformat()
+        self.assertEqual(self.client.post("/api/heartbeat/", {
+            **{key: value for key, value in body.items() if key != "device_token"},
+            "os": "macOS", "agent_version": "2.1.9", "collection_type": "heartbeat", "timestamp": stamp,
+            "network": {"public_egress": {"observed_at": stamp, "ipv4": {"address": "8.8.8.8", "ptr": "dns.google"}}},
+        }, content_type="application/json", HTTP_AUTHORIZATION="Bearer " + self.token).status_code, 200)
+        self.assertEqual(EndpointStatus.objects.get(endpoint_device=device).network["public_egress"]["ipv4"]["ptr"], "dns.google")
 
     def test_allocates_one_seat_and_retries_with_same_device_credential(self):
         self.assertEqual(self.enroll().status_code, 200)

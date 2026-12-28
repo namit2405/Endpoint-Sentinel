@@ -26,6 +26,7 @@ class Command(BaseCommand):
         issue = commands.add_parser("issue")
         issue.add_argument("--license-id", type=int, required=True)
         issue.add_argument("--mac", required=True)
+        issue.add_argument("--platform", choices=("windows", "macos"), default="windows")
         issue.add_argument("--minutes", type=int, default=60, choices=range(5, 241))
         issue.add_argument("--output", required=True)
         revoke = commands.add_parser("revoke")
@@ -88,6 +89,9 @@ class Command(BaseCommand):
             self.approve_device(company, options)
             return
         is_batch = action in ("issue-batch", "revoke-batch")
+        macos = options.get("platform") == "macos"
+        if macos and not settings.MACOS_STANDALONE_ENROLLMENT_ENABLED:
+            raise CommandError("Standalone macOS enrollment is disabled.")
         model = WindowsDeploymentBatch if is_batch else WindowsDeploymentGrant
         if action in ("revoke", "revoke-batch"):
             updated = model.objects.filter(
@@ -116,7 +120,8 @@ class Command(BaseCommand):
             raise CommandError("Use an active license for the configured standalone company.")
         if is_batch and not license_obj.can_add_device():
             raise CommandError("The selected license has no available seats.")
-        token = ("esb_" if is_batch else "esw_") + token_urlsafe(32)
+        prefix = "esb_" if is_batch else "esm_" if macos else "esw_"
+        token = prefix + token_urlsafe(32)
         try:
             fd = os.open(options["output"], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except OSError as exc:
