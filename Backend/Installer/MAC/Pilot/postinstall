@@ -1,0 +1,11 @@
+#!/bin/bash
+set -euo pipefail
+
+[[ "${3:-}" == / && $EUID == 0 ]]
+agent='/Library/Application Support/VP-INFRA Pilot/agent.sh'
+plist='/Library/LaunchDaemons/com.pyle.vp-infra.pilot.plist'
+
+"$agent" --install
+if ! /bin/launchctl print system/com.pyle.vp-infra.pilot >/dev/null 2>&1; then
+    /bin/launchctl bootstrap system "$plist"
+fi

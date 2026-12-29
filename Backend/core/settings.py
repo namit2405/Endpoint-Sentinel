@@ -259,6 +259,15 @@ WINDOWS_STANDALONE_COMPANY_ID = config(
         ENDPOINT_SENTINEL_PRODUCTION and AGENT_PUBLIC_ORIGIN.rstrip("/") == "https://47.21.197.149"
     ) else 0,
 )
+# The production API still requires an enrollment grant issued for this tenant.
+MACOS_STANDALONE_ENROLLMENT_ENABLED = config(
+    "MACOS_STANDALONE_ENROLLMENT_ENABLED",
+    default=bool(
+        ENDPOINT_SENTINEL_PRODUCTION and WINDOWS_STANDALONE_COMPANY_ID
+        and AGENT_PUBLIC_ORIGIN.rstrip("/") == "https://47.21.197.149"
+    ),
+    cast=bool,
+)
 # Sound Around temporarily opted out for this exact signed installer batch.
 # Set WINDOWS_BATCH_APPROVAL_EXEMPT_DIGEST to an empty value to restore approval.
 WINDOWS_BATCH_APPROVAL_EXEMPT_DIGEST = config(

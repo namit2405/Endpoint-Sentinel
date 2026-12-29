@@ -32,10 +32,25 @@ from .windows_package import WINDOWS_PILOT_VERSION, windows_bootstrap_enabled, w
 @require_POST
 def enroll_windows(request):
     """Enroll an authorized Windows device without exposing a database account."""
+    return _enroll_endpoint(request, macos=False)
+
+
+@csrf_exempt
+@require_POST
+def enroll_macos(request):
+    if not settings.MACOS_STANDALONE_ENROLLMENT_ENABLED:
+        return JsonResponse({"error": "macOS enrollment is disabled"}, status=503)
+    return _enroll_endpoint(request, macos=True)
+
+
+def _enroll_endpoint(request, *, macos):
     key = settings.WINDOWS_ENROLLMENT_KEY
     supplied = bearer_token(request)
-    scoped = bool(supplied and re.fullmatch(r"es[wb]_[A-Za-z0-9_-]{43}", supplied))
-    batch_enrollment = scoped and supplied.startswith("esb_")
+    pattern = r"es[mn]_[A-Za-z0-9_-]{43}" if macos else r"es[wb]_[A-Za-z0-9_-]{43}"
+    scoped = bool(supplied and re.fullmatch(pattern, supplied))
+    if macos and not scoped:
+        return JsonResponse({"error": "Unauthorized"}, status=401)
+    batch_enrollment = scoped and supplied.startswith(("esb_", "esn_"))
     if not scoped and (not supplied or not key or not compare_digest(token_digest(supplied), token_digest(key))):
         return JsonResponse({"error": "Unauthorized"}, status=401)
     production = settings.ENDPOINT_SENTINEL_PRODUCTION
@@ -79,7 +94,7 @@ def enroll_windows(request):
                         return JsonResponse({"error": "Invalid deployment authorization"}, status=401)
                     if not grant or grant.activation_id is None:
                         has_approval = grant and grant.expires_at and grant.expires_at > now()
-                        if not has_approval and batch.token_digest != settings.WINDOWS_BATCH_APPROVAL_EXEMPT_DIGEST:
+                        if not macos and not has_approval and batch.token_digest != settings.WINDOWS_BATCH_APPROVAL_EXEMPT_DIGEST:
                             return JsonResponse({"error": "Invalid deployment authorization"}, status=401)
                         if batch_grants.filter(activation__isnull=False).count() >= batch.device_limit:
                             return JsonResponse({"error": "Rollout device limit reached"}, status=409)
@@ -96,7 +111,7 @@ def enroll_windows(request):
                     authorized_license = grant.license_id
                 licenses = licenses.filter(pk=authorized_license, company_id=settings.WINDOWS_STANDALONE_COMPANY_ID,
                                            company__status="active")
-                if production:
+                if production and not macos:
                     if not settings.WINDOWS_PILOT_CATALOG_SHA256 or not settings.WINDOWS_PACKAGE_SIGNER_THUMBPRINT:
                         return JsonResponse({"error": "The approved Windows bootstrap catalog is unavailable"}, status=503)
                     windows_release_catalog()
@@ -142,6 +157,10 @@ def enroll_windows(request):
                 return JsonResponse({"error": "Ambiguous endpoint MAC identity"}, status=409)
             endpoint = endpoints[0] if endpoints else None
             device = resolve_device(proposed_mac, lock=True)
+            digest = token_digest(token)
+            if (macos and batch_enrollment and (activation or endpoint or device)
+                    and (not device or device.agent_token_digest != digest)):
+                return JsonResponse({"error": "Device is already registered"}, status=409)
             if production and not scoped:
                 if not activation or not windows_package_enabled(device, activation):
                     return JsonResponse({"error": "Device and activation are outside the Windows pilot"}, status=403)
@@ -152,7 +171,7 @@ def enroll_windows(request):
                 )
                 device, _ = EndpointDevice.objects.get_or_create(
                     mac_address=identity,
-                    defaults={"hostname": hostname, "os": "Windows", "company": license_obj.company},
+                    defaults={"hostname": hostname, "os": "macOS" if macos else "Windows", "company": license_obj.company},
                 )
                 device = EndpointDevice.objects.select_for_update().get(pk=device.pk)
             foreign_owner = (
@@ -161,14 +180,19 @@ def enroll_windows(request):
             if (not device.is_active or foreign_owner
                     or (scoped and device.company_id != license_obj.company_id)):
                 return JsonResponse({"error": "Device is registered to another account"}, status=409)
+            if macos and not device.os.casefold().startswith(("mac", "darwin")):
+                return JsonResponse({"error": "Device belongs to another platform"}, status=409)
 
-            digest = token_digest(token)
             if grant and grant.activation_id and device.agent_token_digest != digest:
                 return JsonResponse({"error": "Deployment authorization was already used"}, status=409)
             if device.agent_token_digest and device.agent_token_digest != digest:
                 return JsonResponse({"error": "Device is already enrolled"}, status=409)
             device.agent_token_digest = digest
-            device.save(update_fields=["agent_token_digest", "updated_at"])
+            device_fields = ["agent_token_digest", "updated_at"]
+            if macos and device.agent_enforced_at is None:
+                device.agent_enforced_at = now()
+                device_fields.append("agent_enforced_at")
+            device.save(update_fields=device_fields)
             if activation is None:
                 activation = LicenseDeviceRecord.objects.create(
                     license=license_obj, mac_address=device.mac_address,
@@ -176,7 +200,7 @@ def enroll_windows(request):
                 )
                 LicenseUsageLog.objects.create(
                     license=license_obj, action="activated", mac_address=device.mac_address,
-                    status_code="SUCCESS", message="Windows agent enrolled",
+                    status_code="SUCCESS", message="macOS agent enrolled" if macos else "Windows agent enrolled",
                 )
             elif activation.endpoint_device_id is None:
                 activation.endpoint_device = device

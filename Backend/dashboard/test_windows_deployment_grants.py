@@ -4,14 +4,16 @@ from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from zipfile import ZipFile
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import RequestFactory, TestCase, override_settings
 from django.utils.timezone import now
 
+from .agent_enrollment import enroll_macos
 from .agent_telemetry import device_authorized, token_digest
-from .models import Company, EndpointDevice, License, LicenseDeviceRecord, WindowsDeploymentBatch, WindowsDeploymentGrant
+from .models import Company, EndpointDevice, EndpointStatus, License, LicenseDeviceRecord, WindowsDeploymentBatch, WindowsDeploymentGrant
 from .windows_package import windows_bootstrap_enabled, windows_package_enabled
 
 
@@ -56,6 +58,81 @@ class WindowsDeploymentGrantTests(TestCase):
             "--mac", mac or self.mac, stdout=StringIO(),
         )
         return batch.windowsdeploymentgrant_set.get(mac_address=mac or self.mac)
+
+    @override_settings(MACOS_STANDALONE_ENROLLMENT_ENABLED=True)
+    def test_macos_pilot_redeems_only_mac_grants_and_preserves_one_seat(self):
+        grant = "esm_" + "c" * 43
+        macos = WindowsDeploymentGrant.objects.create(
+            license=self.license, mac_address=self.mac, token_digest=token_digest(grant),
+            expires_at=now() + timedelta(minutes=30),
+        )
+        body = {"hostname": "CLEAN-MAC-LAB", "mac_address": self.mac, "device_token": self.token}
+        url = "/api/agent/macos/enroll/"
+        with override_settings(MACOS_STANDALONE_ENROLLMENT_ENABLED=False):
+            self.assertEqual(enroll_macos(RequestFactory().post(url)).status_code, 503)
+        self.assertEqual(self.enroll(grant).status_code, 401)
+        self.assertEqual(self.client.post(url, body, content_type="application/json",
+                                         HTTP_AUTHORIZATION="Bearer " + self.grant).status_code, 401)
+        for _ in range(2):
+            self.assertEqual(self.client.post(url, body, content_type="application/json",
+                                             HTTP_AUTHORIZATION="Bearer " + grant).status_code, 200)
+        device = EndpointDevice.objects.get()
+        self.assertEqual(device.os, "macOS")
+        self.assertIsNotNone(device.agent_enforced_at)
+        self.assertEqual(LicenseDeviceRecord.objects.count(), 1)
+        macos.refresh_from_db()
+        self.assertEqual(macos.activation.endpoint_device_id, device.pk)
+
+        stamp = now().isoformat()
+        self.assertEqual(self.client.post("/api/heartbeat/", {
+            **{key: value for key, value in body.items() if key != "device_token"},
+            "os": "macOS", "agent_version": "2.1.9", "collection_type": "heartbeat", "timestamp": stamp,
+            "network": {"public_egress": {"observed_at": stamp, "ipv4": {"address": "8.8.8.8", "ptr": "dns.google"}}},
+        }, content_type="application/json", HTTP_AUTHORIZATION="Bearer " + self.token).status_code, 200)
+        self.assertEqual(EndpointStatus.objects.get(endpoint_device=device).network["public_egress"]["ipv4"]["ptr"], "dns.google")
+
+    @override_settings(MACOS_STANDALONE_ENROLLMENT_ENABLED=True)
+    def test_macos_zip_enrolls_without_approval_and_enforces_seat_limits(self):
+        self.license.device_limit = 2
+        self.license.save(update_fields=["device_limit"])
+        existing_mac = "02:13:14:15:16:19"
+        LicenseDeviceRecord.objects.create(license=self.license, mac_address=existing_mac)
+        with TemporaryDirectory() as temporary:
+            output = Path(temporary) / "macos.zip"
+            stdout = StringIO()
+            call_command("windows_deployment_grant", "issue-macos-zip", "--license-id", str(self.license.pk),
+                         "--devices", "2", "--output", str(output), stdout=stdout)
+            with ZipFile(output) as archive:
+                script = archive.read("install-pilot.sh").decode()
+                token = next(line.removeprefix("batch=").strip("'") for line in script.splitlines()
+                             if line.startswith("batch="))
+                self.assertNotIn("authorization.json", archive.namelist())
+                self.assertNotIn(token, archive.read("agent.sh").decode())
+        self.assertNotIn(token, stdout.getvalue())
+        batch = WindowsDeploymentBatch.objects.get(token_digest=token_digest(token))
+        self.assertEqual(self.enroll(token).status_code, 401)
+
+        def enroll(mac=self.mac, credential=self.token):
+            return self.client.post(
+                "/api/agent/macos/enroll/",
+                {"hostname": "MAC-LAB", "mac_address": mac, "device_token": credential},
+                content_type="application/json", HTTP_AUTHORIZATION="Bearer " + token,
+            )
+
+        self.assertEqual(enroll(existing_mac).status_code, 409)
+        self.assertEqual(enroll().status_code, 200)
+        self.assertEqual(enroll().status_code, 200)
+        self.assertEqual(enroll(credential="z" * 43).status_code, 409)
+        another_mac = "02:13:14:15:16:20"
+        self.assertEqual(enroll(another_mac).status_code, 409)
+        self.assertEqual(LicenseDeviceRecord.objects.count(), 2)
+        self.license.device_limit = 3
+        self.license.save(update_fields=["device_limit"])
+        self.assertEqual(enroll(another_mac, "z" * 43).status_code, 200)
+        self.assertEqual(enroll("02:13:14:15:16:21").status_code, 409)
+        batch.revoked_at = now()
+        batch.save(update_fields=["revoked_at"])
+        self.assertEqual(enroll().status_code, 401)
 
     def test_allocates_one_seat_and_retries_with_same_device_credential(self):
         self.assertEqual(self.enroll().status_code, 200)
