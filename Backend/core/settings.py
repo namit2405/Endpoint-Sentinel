@@ -145,7 +145,6 @@ DEFAULT_FROM_EMAIL = config('DEFAULT_FROM_EMAIL', default='')
 
 # ── Report Storage ────────────────────────────────────────────────────────
 GEOIP_CITY_DATABASE = config("GEOIP_CITY_DATABASE", default="")
-MACOS_STANDALONE_ENROLLMENT_ENABLED = config("MACOS_STANDALONE_ENROLLMENT_ENABLED", default=False, cast=bool)
 AGENT_EGRESS_TRUSTED_PROXY_CIDRS = config("AGENT_EGRESS_TRUSTED_PROXY_CIDRS", default="", cast=Csv())
 
 REPORT_STORAGE = config('REPORT_STORAGE', default='local').lower()
@@ -259,6 +258,15 @@ WINDOWS_STANDALONE_COMPANY_ID = config(
     default=WINDOWS_ROLLOUT_COMPANY_ID if (
         ENDPOINT_SENTINEL_PRODUCTION and AGENT_PUBLIC_ORIGIN.rstrip("/") == "https://47.21.197.149"
     ) else 0,
+)
+# The production API still requires an enrollment grant issued for this tenant.
+MACOS_STANDALONE_ENROLLMENT_ENABLED = config(
+    "MACOS_STANDALONE_ENROLLMENT_ENABLED",
+    default=bool(
+        ENDPOINT_SENTINEL_PRODUCTION and WINDOWS_STANDALONE_COMPANY_ID
+        and AGENT_PUBLIC_ORIGIN.rstrip("/") == "https://47.21.197.149"
+    ),
+    cast=bool,
 )
 # Sound Around temporarily opted out for this exact signed installer batch.
 # Set WINDOWS_BATCH_APPROVAL_EXEMPT_DIGEST to an empty value to restore approval.
