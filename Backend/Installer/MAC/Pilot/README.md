@@ -2,6 +2,29 @@
 
 This package is for a clean, company-managed Mac. It installs a system LaunchDaemon and sends heartbeat, root-disk usage, and public-network telemetry. The pilot does not include the legacy audit and inventory collectors. Test the package on one Mac before creating a broader device assignment.
 
+## Issue a Terminal installer ZIP
+
+Deploy the macOS enrollment API and enable `MACOS_STANDALONE_ENROLLMENT_ENABLED`.
+From the production backend, issue a one-seat ZIP for the first test.
+
+```bash
+python manage.py windows_deployment_grant issue-macos-zip \
+    --license-id 6 --devices 1 --hours 24 --output /tmp/VP-INFRA-macOS-2.1.9.zip
+```
+
+On the Mac, extract the server-issued ZIP and run this from the extracted folder.
+
+```bash
+sudo /bin/bash ./install-pilot.sh
+sudo launchctl print system/com.pyle.vp-infra.pilot
+```
+
+Anyone with the issued ZIP can enroll a new Mac while its batch has capacity
+and remains active. The license seat limit still applies. Each Mac registers
+its own heartbeat credential on its first run. Revoke an issued ZIP using
+`windows_deployment_grant revoke-batch BATCH_ID`. Existing enrolled devices
+retain their own heartbeat credentials after revocation or expiry.
+
 ## Build the signed package
 
 Run these commands on a Mac with Xcode command-line tools, the organization’s Developer ID Installer identity, and a configured `notarytool` keychain profile.

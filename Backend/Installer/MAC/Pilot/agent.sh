@@ -30,14 +30,36 @@ host=$(hostname -s | tr -cd 'A-Za-z0-9._-' | cut -c1-100)
 [[ -n "$host" ]]
 
 if [[ ! -f "$state/enrolled" ]]; then
-    [[ "${1:-}" == --install ]] || exit 1
-    grant_file="$state/authorization.json"
-    [[ -f "$grant_file" && ! -L "$grant_file" && $(stat -f '%u:%Lp' "$grant_file") == 0:600 ]]
-    [[ $(json_string origin "$grant_file") == "$origin" ]]
-    grant=$(json_string grant "$grant_file")
-    mac=$(json_string mac "$grant_file" | tr '[:lower:]' '[:upper:]')
-    [[ "$grant" =~ ^esm_[A-Za-z0-9_-]{43}$ && "$mac" =~ ^([0-9A-F]{2}:){5}[0-9A-F]{2}$ ]]
-    ifconfig -a | awk -v wanted="$mac" '$1=="ether" && toupper($2)==wanted {found=1} END {exit !found}'
+    case "${1:-}" in
+        --install-batch)
+            IFS= read -r grant
+            [[ "$grant" =~ ^esn_[A-Za-z0-9_-]{43}$ ]]
+            if [[ -f "$state/identity" ]]; then
+                IFS=' ' read -r mac _ < "$state/identity"
+            else
+                iface=$(route -n get default | awk '$1=="interface:" {print $2; exit}')
+                mac=$(networksetup -listallhardwareports | awk -v iface="$iface" '
+                    $1=="Device:" {matched=($2==iface)}
+                    matched && $1=="Ethernet" && $2=="Address:" {print toupper($3); exit}
+                ')
+            fi
+            ;;
+        --install)
+            grant_file="$state/authorization.json"
+            [[ -f "$grant_file" && ! -L "$grant_file" && $(stat -f '%u:%Lp' "$grant_file") == 0:600 ]]
+            [[ $(json_string origin "$grant_file") == "$origin" ]]
+            grant=$(json_string grant "$grant_file")
+            [[ "$grant" =~ ^esm_[A-Za-z0-9_-]{43}$ ]]
+            mac=$(json_string mac "$grant_file" | tr '[:lower:]' '[:upper:]')
+            ;;
+        *) exit 1 ;;
+    esac
+    if [[ ! "$mac" =~ ^([0-9A-F]{2}:){5}[0-9A-F]{2}$ ]] ||
+        ! networksetup -listallhardwareports |
+            awk -v wanted="$mac" '$1=="Ethernet" && $2=="Address:" && toupper($3)==wanted {found=1} END {exit !found}'; then
+        echo 'A hardware MAC address is required. Use a Wi-Fi or Ethernet default route.' >&2
+        exit 1
+    fi
 
     if [[ -f "$state/identity" ]]; then
         IFS=' ' read -r saved_mac token < "$state/identity"
@@ -46,14 +68,14 @@ if [[ ! -f "$state/enrolled" ]]; then
         token=$(openssl rand -hex 32)
         [[ "$token" =~ ^[0-9a-f]{64}$ ]]
         printf '%s %s\n' "$mac" "$token" > "$work/identity"
-        mv -- "$work/identity" "$state/identity"
+        ln -- "$work/identity" "$state/identity"
     fi
     printf '{"hostname":"%s","mac_address":"%s","device_token":"%s"}\n' \
         "$host" "$mac" "$token" > "$work/request.json"
     submit "$grant" /api/agent/macos/enroll/
     [[ "$(json_string mac_address "$work/response.json" | tr '[:lower:]' '[:upper:]' | tr '-' ':')" == "$mac" ]]
     touch "$state/enrolled"
-    rm -- "$grant_file"
+    if [[ -n "${grant_file:-}" ]]; then rm -- "$grant_file"; fi
     unset grant
 fi
 

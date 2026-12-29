@@ -46,11 +46,11 @@ def enroll_macos(request):
 def _enroll_endpoint(request, *, macos):
     key = settings.WINDOWS_ENROLLMENT_KEY
     supplied = bearer_token(request)
-    pattern = r"esm_[A-Za-z0-9_-]{43}" if macos else r"es[wb]_[A-Za-z0-9_-]{43}"
+    pattern = r"es[mn]_[A-Za-z0-9_-]{43}" if macos else r"es[wb]_[A-Za-z0-9_-]{43}"
     scoped = bool(supplied and re.fullmatch(pattern, supplied))
     if macos and not scoped:
         return JsonResponse({"error": "Unauthorized"}, status=401)
-    batch_enrollment = scoped and supplied.startswith("esb_")
+    batch_enrollment = scoped and supplied.startswith(("esb_", "esn_"))
     if not scoped and (not supplied or not key or not compare_digest(token_digest(supplied), token_digest(key))):
         return JsonResponse({"error": "Unauthorized"}, status=401)
     production = settings.ENDPOINT_SENTINEL_PRODUCTION
@@ -94,7 +94,7 @@ def _enroll_endpoint(request, *, macos):
                         return JsonResponse({"error": "Invalid deployment authorization"}, status=401)
                     if not grant or grant.activation_id is None:
                         has_approval = grant and grant.expires_at and grant.expires_at > now()
-                        if not has_approval and batch.token_digest != settings.WINDOWS_BATCH_APPROVAL_EXEMPT_DIGEST:
+                        if not macos and not has_approval and batch.token_digest != settings.WINDOWS_BATCH_APPROVAL_EXEMPT_DIGEST:
                             return JsonResponse({"error": "Invalid deployment authorization"}, status=401)
                         if batch_grants.filter(activation__isnull=False).count() >= batch.device_limit:
                             return JsonResponse({"error": "Rollout device limit reached"}, status=409)
@@ -157,6 +157,10 @@ def _enroll_endpoint(request, *, macos):
                 return JsonResponse({"error": "Ambiguous endpoint MAC identity"}, status=409)
             endpoint = endpoints[0] if endpoints else None
             device = resolve_device(proposed_mac, lock=True)
+            digest = token_digest(token)
+            if (macos and batch_enrollment and (activation or endpoint or device)
+                    and (not device or device.agent_token_digest != digest)):
+                return JsonResponse({"error": "Device is already registered"}, status=409)
             if production and not scoped:
                 if not activation or not windows_package_enabled(device, activation):
                     return JsonResponse({"error": "Device and activation are outside the Windows pilot"}, status=403)
@@ -179,7 +183,6 @@ def _enroll_endpoint(request, *, macos):
             if macos and not device.os.casefold().startswith(("mac", "darwin")):
                 return JsonResponse({"error": "Device belongs to another platform"}, status=409)
 
-            digest = token_digest(token)
             if grant and grant.activation_id and device.agent_token_digest != digest:
                 return JsonResponse({"error": "Deployment authorization was already used"}, status=409)
             if device.agent_token_digest and device.agent_token_digest != digest:

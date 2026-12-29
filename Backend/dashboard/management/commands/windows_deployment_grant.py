@@ -4,6 +4,7 @@ import json
 import os
 from datetime import timedelta
 from secrets import token_urlsafe
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
@@ -40,6 +41,13 @@ class Command(BaseCommand):
         batch.add_argument("--output", required=True)
         revoke_batch = commands.add_parser("revoke-batch")
         revoke_batch.add_argument("grant_id", type=int)
+        mac_zip = commands.add_parser("issue-macos-zip", help="Build an install ZIP with a revocable macOS batch.")
+        mac_zip.add_argument("--license-id", type=int, required=True)
+        mac_zip.add_argument("--devices", type=int, required=True)
+        mac_duration = mac_zip.add_mutually_exclusive_group()
+        mac_duration.add_argument("--hours", type=int, default=24)
+        mac_duration.add_argument("--no-expiry", action="store_true")
+        mac_zip.add_argument("--output", required=True)
         approve = commands.add_parser("approve-device", help="Allow one new device to use an existing batch.")
         approve.add_argument("--batch-id", type=int, required=True)
         approve.add_argument("--mac", required=True)
@@ -88,8 +96,9 @@ class Command(BaseCommand):
         if action == "approve-device":
             self.approve_device(company, options)
             return
-        is_batch = action in ("issue-batch", "revoke-batch")
-        macos = options.get("platform") == "macos"
+        mac_zip = action == "issue-macos-zip"
+        is_batch = mac_zip or action in ("issue-batch", "revoke-batch")
+        macos = mac_zip or options.get("platform") == "macos"
         if macos and not settings.MACOS_STANDALONE_ENROLLMENT_ENABLED:
             raise CommandError("Standalone macOS enrollment is disabled.")
         model = WindowsDeploymentBatch if is_batch else WindowsDeploymentGrant
@@ -105,7 +114,7 @@ class Command(BaseCommand):
             if not 1 <= options["devices"] <= MAX_BATCH_DEVICES or not 1 <= options["hours"] <= 168:
                 raise CommandError(f"Use 1-{MAX_BATCH_DEVICES} devices and 1-168 hours, or explicitly request no expiry.")
             scope = {"device_limit": options["devices"]}
-            expires = None if options["no_expiry"] else now() + timedelta(hours=options["hours"])
+            expires = None if options.get("no_expiry") else now() + timedelta(hours=options["hours"])
         else:
             try:
                 mac = normalize_mac(options["mac"])
@@ -120,23 +129,24 @@ class Command(BaseCommand):
             raise CommandError("Use an active license for the configured standalone company.")
         if is_batch and not license_obj.can_add_device():
             raise CommandError("The selected license has no available seats.")
-        prefix = "esb_" if is_batch else "esm_" if macos else "esw_"
+        prefix = "esn_" if mac_zip else "esb_" if is_batch else "esm_" if macos else "esw_"
         token = prefix + token_urlsafe(32)
         try:
             fd = os.open(options["output"], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except OSError as exc:
             raise CommandError("Cannot create a new private authorization file.") from exc
         try:
-            with transaction.atomic(), os.fdopen(fd, "w", encoding="utf-8") as output:
+            with transaction.atomic(), os.fdopen(fd, "wb") as output:
                 grant = model.objects.create(
                     token_digest=token_digest(token), license=license_obj, expires_at=expires, **scope,
                 )
-                json.dump(
-                    {"origin": settings.AGENT_PUBLIC_ORIGIN.rstrip("/"), "grant": token,
-                     "expires_at": expires.isoformat() if expires else None, "id": grant.pk,
-                     **({"device_limit": grant.device_limit} if is_batch else {"mac": mac})},
-                    output,
-                )
+                if mac_zip:
+                    self.write_macos_zip(output, token)
+                else:
+                    authorization = {"origin": settings.AGENT_PUBLIC_ORIGIN.rstrip("/"), "grant": token,
+                                     "expires_at": expires.isoformat() if expires else None, "id": grant.pk,
+                                     **({"device_limit": grant.device_limit} if is_batch else {"mac": mac})}
+                    output.write(json.dumps(authorization).encode("utf-8"))
                 output.flush()
                 os.fsync(output.fileno())
         except Exception:
@@ -146,3 +156,16 @@ class Command(BaseCommand):
             self.stdout.write(f"Issued deployment batch {grant.pk} for up to {grant.device_limit} devices.")
         else:
             self.stdout.write(f"Issued deployment grant {grant.pk} for {mac}.")
+
+    def write_macos_zip(self, output, token):
+        source = settings.BASE_DIR / "Installer" / "MAC" / "Pilot"
+        with ZipFile(output, "w", ZIP_DEFLATED) as archive:
+            archive.writestr("README.txt", "From this extracted folder, run:\n\nsudo /bin/bash ./install-pilot.sh\n")
+            for name in ("install-pilot.sh", "agent.sh", "com.pyle.vp-infra.pilot.plist"):
+                contents = (source / name).read_text(encoding="utf-8")
+                if name == "install-pilot.sh":
+                    marker = "VP_INFRA_MACOS_BATCH_TOKEN"
+                    if contents.count(marker) != 1:
+                        raise CommandError("Invalid macOS installer template.")
+                    contents = contents.replace(marker, token)
+                archive.writestr(name, contents)
