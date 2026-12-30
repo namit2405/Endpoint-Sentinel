@@ -19,7 +19,7 @@ mkdir -p "$support" "$launch" "$stage/scripts"
 /usr/bin/plutil -lint "$launch/com.pyle.vp-infra.pilot.plist"
 
 /usr/bin/pkgbuild --root "$stage/root" --scripts "$stage/scripts" \
-    --identifier com.pyle.vp-infra.pilot --version 2.1.9 --install-location / \
+    --identifier com.pyle.vp-infra.pilot --version 2.1.10 --install-location / \
     --ownership recommended --sign "$1" "$stage/pilot.pkg"
 /usr/bin/xcrun notarytool submit "$stage/pilot.pkg" --keychain-profile "$2" --wait
 /usr/bin/xcrun stapler staple "$stage/pilot.pkg"

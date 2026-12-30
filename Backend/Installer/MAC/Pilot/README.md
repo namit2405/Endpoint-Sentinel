@@ -1,6 +1,23 @@
-# VP-INFRA macOS 2.1.9 pilot
+# VP-INFRA macOS 2.1.10 pilot
 
-This package is for a clean, company-managed Mac. It installs a system LaunchDaemon and sends heartbeat, root-disk usage, and public-network telemetry. The pilot does not include the legacy audit and inventory collectors. Test the package on one Mac before creating a broader device assignment.
+The macOS pilot sends a heartbeat each minute, samples live CPU, memory, disk,
+network, and console activity, and submits a daily hardware and security audit
+and system application inventory. Test it on one approved company-managed Mac
+before expanding deployment.
+
+## Upgrade an enrolled Mac
+
+Deploy the macOS audit endpoint first. Use the upgrade ZIP from an approved
+source, extract it, and run from the extracted folder:
+
+```bash
+sudo /bin/bash ./upgrade-pilot.sh
+sudo launchctl print system/com.pyle.vp-infra.pilot
+```
+
+Verify version 2.1.10, live measurements, hardware, and the downloadable
+audit on the existing Mac device. The upgrade uses the enrolled device's
+credential and does not require an enrollment ZIP or another license seat.
 
 ## Issue a Terminal installer ZIP
 
@@ -9,7 +26,7 @@ From the production backend, issue a one-seat ZIP for the first test.
 
 ```bash
 python manage.py windows_deployment_grant issue-macos-zip \
-    --license-id 6 --devices 1 --hours 24 --output /tmp/VP-INFRA-macOS-2.1.9.zip
+    --license-id 6 --devices 1 --hours 24 --output /tmp/VP-INFRA-macOS-2.1.10.zip
 ```
 
 On the Mac, extract the server-issued ZIP and run this from the extracted folder.
@@ -31,7 +48,7 @@ Run these commands on a Mac with Xcode command-line tools, the organization’s 
 
 ```bash
 bash build.sh 'Developer ID Installer: Your Company (TEAMID)' \
-  vp-infra-notary "$PWD/VP-INFRA-macOS-Pilot-2.1.9.pkg"
+  vp-infra-notary "$PWD/VP-INFRA-macOS-Pilot-2.1.10.pkg"
 ```
 
 The script verifies the signature and staples the notarization ticket before it writes the output package. It does not put authorization files in the package.
@@ -46,7 +63,7 @@ Stage the per-device grant outside the package. On the pilot Mac, from an approv
 sudo install -d -o root -g wheel -m 0700 /var/db/vp-infra-macos
 sudo install -o root -g wheel -m 0600 /path/to/authorization.json \
   /var/db/vp-infra-macos/authorization.json
-sudo installer -pkg /path/to/VP-INFRA-macOS-Pilot-2.1.9.pkg -target /
+sudo installer -pkg /path/to/VP-INFRA-macOS-Pilot-2.1.10.pkg -target /
 sudo launchctl print system/com.pyle.vp-infra.pilot
 ```
 

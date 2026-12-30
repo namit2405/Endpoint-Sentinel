@@ -228,6 +228,39 @@ class ReadinessWorkflowTests(TestCase):
         with patch("dashboard.windows_package.verified_catalog", side_effect=PackageIntegrityError):
             self.assertEqual(self.client.get(path, **self.agent).status_code, 503)
 
+    def test_enrolled_mac_hardware_audit_is_saved_and_downloadable(self):
+        self.assertEqual(self.enroll().status_code, 200)
+        path = "/api/agent/macos/audit/"
+        payload = {
+            "mac_address": MAC, "hostname": "untrusted-name", "os_version": "26.6",
+            "cpu_cores": 8, "cpu_model": "<Apple M fixture>", "memory_bytes": 16 * 2**30,
+            "architecture": "arm64", "ip_address": "192.0.2.10",
+            "firewall_enabled": True, "encryption_enabled": False,
+        }
+        self.assertEqual(self.post(path, payload, self.agent).status_code, 401)
+        EndpointDevice.objects.filter(pk=self.device.pk).update(os="macOS")
+        with TemporaryDirectory() as directory, override_settings(REPORTS_BASE_DIR=Path(directory)):
+            self.assertEqual(self.post(path, payload, self.outsider).status_code, 401)
+            self.assertEqual(self.post(path, {**payload, "memory_bytes": 0}, self.agent).status_code, 400)
+            for _ in range(2):
+                self.assertEqual(self.post(path, payload, self.agent).status_code, 200)
+
+            report = EndpointReport.objects.get()
+            self.assertEqual(report.hostname, self.device.hostname)
+            self.assertEqual((report.os_type, report.architecture), ("macos", "arm64"))
+            self.assertEqual((report.cpu, report.ram), ("8 cores", "16 GB"))
+            self.assertTrue(report.firewall_enabled)
+            self.assertFalse(report.encryption_enabled)
+            saved = Path(report.report_file).read_bytes()
+            self.assertIn(b"&lt;Apple M fixture&gt;", saved)
+            inventory = self.client.get("/api/dashboard/inventory/", **self.owner).json()
+            self.assertIn(report.pk, {machine["id"] for machine in inventory["machines"]})
+            download = f"/api/dashboard/machine/{report.pk}/download/"
+            self.assertEqual(self.client.get(download, **self.outsider).status_code, 404)
+            response = self.client.get(download, **self.owner)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(b"".join(response.streaming_content), saved)
+
     @override_settings(WINDOWS_LOCAL_AUDIT_MACS=[MAC], AGENT_PUBLIC_ORIGIN="https://47.21.197.149")
     def test_local_audit_upload_keeps_existing_agent_contract_and_report_scope(self):
         self.assertEqual(self.enroll().status_code, 200)

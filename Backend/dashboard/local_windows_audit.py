@@ -49,7 +49,8 @@ def report_root():
 
 def local_report_path(report):
     path = Path(report.report_file).resolve()
-    if not path.is_relative_to(report_root().resolve()):
+    folder = {"windows": "managed-windows", "macos": "managed-macos"}.get(report.os_type)
+    if not folder or not path.is_relative_to((settings.REPORTS_BASE_DIR / folder).resolve()):
         raise FileNotFoundError("Invalid local audit report path.")
     return path
 
