@@ -1,6 +1,13 @@
-name: Verify SAPC-089 local audit
+name: Verify Windows local audit pilot
 on:
   workflow_dispatch:
+    inputs:
+      endpoint:
+        description: Pilot endpoint to verify
+        type: choice
+        options: [SAPC-089, DELL]
+        default: SAPC-089
+        required: true
 
 permissions:
   contents: read
@@ -20,10 +27,13 @@ jobs:
           persist-credentials: false
       - name: Verify the pilot report and dashboard download
         uses: appleboy/ssh-action@v1.2.0
+        env:
+          AUDIT_PILOT_ENDPOINT: ${{ inputs.endpoint }}
         with:
           host: ${{ secrets.DEPLOY_HOST }}
           username: ${{ secrets.DEPLOY_USER }}
           key: ${{ secrets.DEPLOY_SSH_KEY }}
           fingerprint: ${{ secrets.DEPLOY_HOST_FINGERPRINT || vars.DEPLOY_HOST_FINGERPRINT }}
+          envs: AUDIT_PILOT_ENDPOINT
           command_timeout: 2m
           script_path: docker/verify-local-audit-pilot.sh

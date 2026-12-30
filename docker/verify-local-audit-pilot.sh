@@ -2,29 +2,36 @@
 set -euo pipefail
 
 [[ "$(hostname -s | tr '[:upper:]' '[:lower:]')" == sa-webserver01 ]]
-docker exec -i endpoint-sentinel python manage.py shell <<'PY'
+endpoint=${AUDIT_PILOT_ENDPOINT:-SAPC-089}
+[[ "$endpoint" == SAPC-089 || "$endpoint" == DELL ]]
+docker exec -i -e "AUDIT_PILOT_ENDPOINT=$endpoint" endpoint-sentinel python manage.py shell <<'PY'
+import os
 from hashlib import file_digest, sha256
 
 from django.conf import settings
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from dashboard.api_views import download_report, inventory
-from dashboard.local_windows_audit import LOCAL_STORAGE_PROVIDER, PILOT_HOST, enabled, local_report_path
+from dashboard.local_windows_audit import LOCAL_STORAGE_PROVIDER, PILOT_DEVICES, enabled, local_report_path
 from dashboard.models import EndpointDevice, EndpointReport
 
 if not settings.ENDPOINT_SENTINEL_PRODUCTION:
     raise SystemExit("Expected the production application.")
-device = EndpointDevice.objects.get(
-    company_id=settings.WINDOWS_STANDALONE_COMPANY_ID, hostname__iexact=PILOT_HOST, is_active=True,
+endpoint = os.environ["AUDIT_PILOT_ENDPOINT"]
+devices = EndpointDevice.objects.filter(
+    company_id=settings.WINDOWS_STANDALONE_COMPANY_ID, hostname__iexact=endpoint, is_active=True,
 )
+if PILOT_DEVICES[endpoint]:
+    devices = devices.filter(mac_address__iexact=PILOT_DEVICES[endpoint])
+device = devices.get()
 if not enabled(device):
-    raise SystemExit("SAPC-089 is not enabled for local audit storage.")
-print("Local audit storage enabled for SAPC-089.")
+    raise SystemExit(f"{endpoint} is not enabled for local audit storage.")
+print(f"Local audit storage enabled for {endpoint}.")
 report = EndpointReport.objects.filter(
     endpoint_device=device, storage_provider=LOCAL_STORAGE_PROVIDER,
 ).order_by("-report_date").first()
 if not report:
-    raise SystemExit("Waiting for SAPC-089 to upload its first local report.")
+    raise SystemExit(f"Waiting for {endpoint} to upload its first local report.")
 path = local_report_path(report)
 with path.open("rb") as saved:
     disk_digest = file_digest(saved, "sha256").digest()
@@ -36,7 +43,7 @@ user = device.company.admin_user
 if not user or not user.is_active:
     raise SystemExit("An active company dashboard account is required to verify download access.")
 factory = APIRequestFactory()
-request = factory.get("/api/dashboard/inventory/", {"q": PILOT_HOST}, HTTP_X_ACCOUNT_TYPE="company")
+request = factory.get("/api/dashboard/inventory/", {"q": endpoint}, HTTP_X_ACCOUNT_TYPE="company")
 force_authenticate(request, user=user)
 result = inventory(request)
 if result.status_code != 200 or not any(machine["id"] == report.pk for machine in result.data["machines"]):
