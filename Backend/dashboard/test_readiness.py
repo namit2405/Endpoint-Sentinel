@@ -282,6 +282,19 @@ class ReadinessWorkflowTests(TestCase):
             self.assertFalse(enabled(self.device))
             self.assertFalse(enabled(other))
 
+    @override_settings(WINDOWS_LOCAL_AUDIT_PILOT_ENABLED=True, WINDOWS_LOCAL_AUDIT_MACS=[])
+    def test_dell_local_audit_pilot_requires_the_registered_mac(self):
+        from .local_windows_audit import enabled
+
+        self.device.hostname = "Dell"
+        self.device.os = "Windows 11"
+        with override_settings(WINDOWS_STANDALONE_COMPANY_ID=self.device.company_id):
+            self.assertFalse(enabled(self.device))
+            self.device.mac_address = "A4:C3:F0:2E:19:09"
+            self.assertTrue(enabled(self.device))
+            self.device.hostname = "OTHER"
+            self.assertFalse(enabled(self.device))
+
     @override_settings(B2_IMPORT_ENABLED=True, METRICS_RETENTION_DAYS=0)
     def test_mock_audit_release_flow_is_idempotent_and_account_scoped(self):
         self.assertEqual(self.enroll().status_code, 200)
