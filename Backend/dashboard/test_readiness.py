@@ -261,7 +261,6 @@ class ReadinessWorkflowTests(TestCase):
             response = self.client.get(download, **self.owner)
             self.assertEqual(response.status_code, 200)
             self.assertEqual(b"".join(response.streaming_content), content)
-            response.close()
             EndpointDevice.objects.filter(pk=self.device.pk).update(agent_token_digest=token_digest("e" * 43))
             self.assertEqual(self.client.put(path, content, content_type="text/html", **header).status_code, 401)
 
