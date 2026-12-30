@@ -584,8 +584,8 @@ export default function EndpointDetailPage() {
           </div>
         </SectionCard>
 
-        {endpoint.os === "Windows" && (
-          <SectionCard title="User sessions" description="Console and Remote Desktop sessions" icon={<Network className="size-4" aria-hidden="true" />}>
+        {(isWindows || endpoint.os === "macOS") && (
+          <SectionCard title="User sessions" description={isWindows ? "Console and Remote Desktop sessions" : "Console session"} icon={<Network className="size-4" aria-hidden="true" />}>
             {offline || endpoint.user_sessions == null ? (
               <p className="text-sm text-muted-foreground">
                 {offline && endpoint.last_active_user ? `Last active user: ${endpoint.last_active_user}`
