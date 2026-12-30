@@ -269,6 +269,14 @@ MACOS_STANDALONE_ENROLLMENT_ENABLED = config(
     ),
     cast=bool,
 )
+WINDOWS_LOCAL_AUDIT_PILOT_ENABLED = config(
+    "WINDOWS_LOCAL_AUDIT_PILOT_ENABLED",
+    default=bool(
+        ENDPOINT_SENTINEL_PRODUCTION and WINDOWS_STANDALONE_COMPANY_ID
+        and AGENT_PUBLIC_ORIGIN.rstrip("/") == "https://47.21.197.149"
+    ),
+    cast=bool,
+)
 # Sound Around temporarily opted out for this exact signed installer batch.
 # Set WINDOWS_BATCH_APPROVAL_EXEMPT_DIGEST to an empty value to restore approval.
 WINDOWS_BATCH_APPROVAL_EXEMPT_DIGEST = config(

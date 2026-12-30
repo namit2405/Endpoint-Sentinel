@@ -23,12 +23,24 @@ LOCAL_STORAGE_PROVIDER = "managed-local"
 UPLOAD_HEADER = "X-Endpoint-Audit-Upload"
 UPLOAD_SALT = "windows-local-audit-v1"
 UPLOAD_EXPIRY_SECONDS = 300
+PILOT_HOST = "SAPC-089"
 
 
 def enabled(device):
-    return device.is_active and device.mac_address.upper() in {
-        mac.upper() for mac in settings.WINDOWS_LOCAL_AUDIT_MACS
-    }
+    if not device.is_active:
+        return False
+    if device.mac_address.upper() in {mac.upper() for mac in settings.WINDOWS_LOCAL_AUDIT_MACS}:
+        return True
+    if not (
+        settings.WINDOWS_LOCAL_AUDIT_PILOT_ENABLED
+        and device.hostname.casefold() == PILOT_HOST.casefold()
+        and device.company_id == settings.WINDOWS_STANDALONE_COMPANY_ID
+        and (device.os or "").casefold().startswith("windows")
+    ):
+        return False
+    return not EndpointDevice.objects.filter(
+        company_id=device.company_id, hostname__iexact=PILOT_HOST, is_active=True,
+    ).exclude(pk=device.pk).exists()
 
 
 def report_root():

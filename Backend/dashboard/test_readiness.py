@@ -265,6 +265,24 @@ class ReadinessWorkflowTests(TestCase):
             EndpointDevice.objects.filter(pk=self.device.pk).update(agent_token_digest=token_digest("e" * 43))
             self.assertEqual(self.client.put(path, content, content_type="text/html", **header).status_code, 401)
 
+    @override_settings(WINDOWS_LOCAL_AUDIT_PILOT_ENABLED=True, WINDOWS_LOCAL_AUDIT_MACS=[])
+    def test_local_audit_pilot_only_selects_one_active_windows_device_in_tenant(self):
+        from .local_windows_audit import enabled
+
+        self.device.hostname = "SAPC-089"
+        self.device.os = "Windows 11"
+        self.device.save(update_fields=["hostname", "os"])
+        with override_settings(WINDOWS_STANDALONE_COMPANY_ID=self.device.company_id):
+            other = EndpointDevice.objects.create(
+                hostname=self.device.hostname, mac_address="02:33:44:55:66:99", os=self.device.os,
+            )
+            self.assertTrue(enabled(self.device))
+            self.assertFalse(enabled(other))
+            other.company_id = self.device.company_id
+            other.save(update_fields=["company"])
+            self.assertFalse(enabled(self.device))
+            self.assertFalse(enabled(other))
+
     @override_settings(B2_IMPORT_ENABLED=True, METRICS_RETENTION_DAYS=0)
     def test_mock_audit_release_flow_is_idempotent_and_account_scoped(self):
         self.assertEqual(self.enroll().status_code, 200)
