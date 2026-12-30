@@ -3,6 +3,7 @@ from hashlib import sha256
 from io import BytesIO, StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
 from unittest import skipUnless
 from unittest.mock import MagicMock, patch
 
@@ -226,6 +227,43 @@ class ReadinessWorkflowTests(TestCase):
         self.assertEqual(self.client.get("/api/agent/windows/package/unlisted.ps1", **self.agent).status_code, 404)
         with patch("dashboard.windows_package.verified_catalog", side_effect=PackageIntegrityError):
             self.assertEqual(self.client.get(path, **self.agent).status_code, 503)
+
+    @override_settings(WINDOWS_LOCAL_AUDIT_MACS=[MAC], AGENT_PUBLIC_ORIGIN="https://47.21.197.149")
+    def test_local_audit_upload_keeps_existing_agent_contract_and_report_scope(self):
+        self.assertEqual(self.enroll().status_code, 200)
+        content = b"""<html><h2>System Information</h2><table>
+            <tr><th>Parameter</th><th>Value</th></tr>
+            <tr><td>Hostname</td><td>UNTRUSTED-REPORT-HOSTNAME</td></tr>
+            <tr><td>CPU</td><td>Fixture CPU (8 cores)</td></tr>
+            <tr><td>RAM</td><td>16 GB</td></tr>
+            <tr><td>OS</td><td>Windows 11</td></tr>
+        </table></html>"""
+        with TemporaryDirectory() as directory, override_settings(REPORTS_BASE_DIR=Path(directory)):
+            issued = self.post("/api/agent/windows/audit-upload/",
+                               {"size": len(content), "audit_id": "f" * 32}, self.agent)
+            self.assertEqual(issued.status_code, 200, issued.content)
+            payload = issued.json()
+            self.assertEqual(urlsplit(payload["url"]).netloc, "47.21.197.149")
+            path = urlsplit(payload["url"]).path
+            header = {"HTTP_X_ENDPOINT_AUDIT_UPLOAD": payload["headers"]["X-Endpoint-Audit-Upload"]}
+            self.assertEqual(self.client.put(path, content, content_type="text/html").status_code, 401)
+            self.assertEqual(self.client.put(path, b"short", content_type="text/html", **header).status_code, 400)
+            for _ in range(2):
+                self.assertEqual(self.client.put(path, content, content_type="text/html", **header).status_code, 200)
+
+            report = EndpointReport.objects.get()
+            self.assertEqual(report.endpoint_device_id, self.device.pk)
+            self.assertEqual(report.hostname, self.device.hostname)
+            self.assertEqual((report.cpu, report.ram), ("8 cores", "16 GB"))
+            self.assertEqual(Path(report.report_file).read_bytes(), content)
+            download = f"/api/dashboard/machine/{report.pk}/download/"
+            self.assertEqual(self.client.get(download, **self.outsider).status_code, 404)
+            response = self.client.get(download, **self.owner)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(b"".join(response.streaming_content), content)
+            response.close()
+            EndpointDevice.objects.filter(pk=self.device.pk).update(agent_token_digest=token_digest("e" * 43))
+            self.assertEqual(self.client.put(path, content, content_type="text/html", **header).status_code, 401)
 
     @override_settings(B2_IMPORT_ENABLED=True, METRICS_RETENTION_DAYS=0)
     def test_mock_audit_release_flow_is_idempotent_and_account_scoped(self):

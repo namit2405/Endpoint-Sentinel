@@ -14,6 +14,7 @@ from .models import LicenseDeviceRecord
 from .package_catalog import PackageIntegrityError, WINDOWS_FILES, verified_catalog
 from .services.power import normalize_mac
 from .services.b2 import B2Unavailable, b2_client
+from . import local_windows_audit
 from .windows_updates import LEGACY, bridge_for_device
 
 
@@ -139,6 +140,10 @@ def windows_audit_upload(request):
             raise ValueError("Invalid report size")
     except ValueError as exc:
         return JsonResponse({"error": str(exc)}, status=400)
+    if local_windows_audit.enabled(device):
+        if not audit_id:
+            return JsonResponse({"error": "An audit ID is required for local uploads"}, status=400)
+        return local_windows_audit.issue_upload(device, audit_id, size)
     hostname = device.hostname
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", hostname):
         return JsonResponse({"error": "Invalid registered hostname"}, status=409)

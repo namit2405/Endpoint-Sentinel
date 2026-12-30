@@ -163,6 +163,7 @@ B2_APPLICATION_KEY = config('B2_APPLICATION_KEY', default='')
 B2_BUCKET = config('B2_BUCKET', default='Endpoint-Dashboard')
 B2_ENDPOINT = config('B2_ENDPOINT', default='https://s3.us-east-005.backblazeb2.com')
 B2_REGION = config('B2_REGION', default='us-east-005')
+WINDOWS_LOCAL_AUDIT_MACS = config("WINDOWS_LOCAL_AUDIT_MACS", default="", cast=Csv())
 
 # Local reports directory (fallback if Filebase unavailable)
 REPORTS_BASE_DIR = BASE_DIR / "Reports"

@@ -19,7 +19,7 @@ from .services.b2 import B2Unavailable, b2_client
 from django.conf import settings
 from django.core.management import call_command
 from django.db.models import Avg, Count, Max, Q
-from django.http import JsonResponse, StreamingHttpResponse
+from django.http import FileResponse, JsonResponse, StreamingHttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils.timezone import now
 from django.views.decorators.csrf import csrf_exempt
@@ -31,6 +31,7 @@ from rest_framework.response import Response
 from rest_framework import status
 
 from .presence import presence_at
+from .local_windows_audit import LOCAL_STORAGE_PROVIDER, local_report_path
 from .models import (
     EndpointDevice,
     EndpointReport,
@@ -509,11 +510,18 @@ def machine_detail(request, pk):
 @authentication_classes([TokenAuthentication])
 @permission_classes([IsAuthenticated])
 def download_report(request, pk):
-    """Download the original HTML report stored in Backblaze B2."""
+    """Download the original HTML report from its configured storage."""
     report = get_object_or_404(
         _scope_reports(request, EndpointReport.objects.all()),
         pk=pk,
     )
+    if report.storage_provider == LOCAL_STORAGE_PROVIDER:
+        path = local_report_path(report)
+        try:
+            return FileResponse(path.open("rb"), as_attachment=True, filename=f"{report.hostname}.html",
+                                content_type="application/octet-stream")
+        except OSError:
+            return Response({"detail": "Audit report unavailable."}, status=status.HTTP_404_NOT_FOUND)
     if not report.s3_object_key:
         return Response(
             {"detail": "No Backblaze B2 report is stored for this audit."},

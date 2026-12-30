@@ -37,7 +37,7 @@ WatchGuard Cloud APIs:
 """
 from django.urls import path
 from . import agent_enrollment, windows_package, views, api_views, auth_api, licensing_api, views_realtime_monitoring, watchguard_api, views_health_monitoring
-from . import windows_update_api
+from . import local_windows_audit, windows_update_api
 
 app_name = "dashboard"
 
@@ -70,6 +70,8 @@ urlpatterns = [
     path("api/agent/windows/egress/", windows_update_api.agent_egress),
     path("api/dashboard/agent-updates/", windows_update_api.dashboard_updates),
     path("api/agent/windows/audit-upload/", windows_package.windows_audit_upload, name="api_windows_audit_upload"),
+    path("api/agent/windows/audit-upload/local/", local_windows_audit.receive_upload,
+         name="api_windows_local_audit_upload"),
     path("api/agent/windows/confirm/", agent_enrollment.confirm_windows, name="api_windows_confirm"),
     path("api/devices/<uuid:device_id>/windows-auth/recover/", agent_enrollment.recover_windows, name="api_windows_recover"),
     path("api/agent/windows/enroll/", agent_enrollment.enroll_windows, name="api_windows_enroll"),
