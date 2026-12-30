@@ -1,0 +1,29 @@
+name: Verify SAPC-089 local audit
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: endpoint-sentinel-production
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'namit2405/Endpoint-Sentinel' && github.ref == 'refs/heads/main' && github.ref_protected
+    environment: production
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the pilot report and dashboard download
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          fingerprint: ${{ secrets.DEPLOY_HOST_FINGERPRINT || vars.DEPLOY_HOST_FINGERPRINT }}
+          command_timeout: 2m
+          script_path: docker/verify-local-audit-pilot.sh

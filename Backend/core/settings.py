@@ -163,6 +163,7 @@ B2_APPLICATION_KEY = config('B2_APPLICATION_KEY', default='')
 B2_BUCKET = config('B2_BUCKET', default='Endpoint-Dashboard')
 B2_ENDPOINT = config('B2_ENDPOINT', default='https://s3.us-east-005.backblazeb2.com')
 B2_REGION = config('B2_REGION', default='us-east-005')
+WINDOWS_LOCAL_AUDIT_MACS = config("WINDOWS_LOCAL_AUDIT_MACS", default="", cast=Csv())
 
 # Local reports directory (fallback if Filebase unavailable)
 REPORTS_BASE_DIR = BASE_DIR / "Reports"
@@ -262,6 +263,14 @@ WINDOWS_STANDALONE_COMPANY_ID = config(
 # The production API still requires an enrollment grant issued for this tenant.
 MACOS_STANDALONE_ENROLLMENT_ENABLED = config(
     "MACOS_STANDALONE_ENROLLMENT_ENABLED",
+    default=bool(
+        ENDPOINT_SENTINEL_PRODUCTION and WINDOWS_STANDALONE_COMPANY_ID
+        and AGENT_PUBLIC_ORIGIN.rstrip("/") == "https://47.21.197.149"
+    ),
+    cast=bool,
+)
+WINDOWS_LOCAL_AUDIT_PILOT_ENABLED = config(
+    "WINDOWS_LOCAL_AUDIT_PILOT_ENABLED",
     default=bool(
         ENDPOINT_SENTINEL_PRODUCTION and WINDOWS_STANDALONE_COMPANY_ID
         and AGENT_PUBLIC_ORIGIN.rstrip("/") == "https://47.21.197.149"
